@@ -16,11 +16,13 @@ export async function saveCloudWorkspace(workspace: SettlementWorkspace): Promis
   validateWorkspace(workspace);
   const serialized = JSON.stringify(workspace);
   if (serialized === savedPayload) return;
-  const { data, error } = await supabase.rpc('baze_save_workspace',{ workspace_id:workspaceId, expected_revision:revision, next_payload:workspace });
-  if (error || typeof data !== 'number') {
+  try {
+    const { data, error } = await supabase.rpc('baze_save_workspace',{ workspace_id:workspaceId, expected_revision:revision, next_payload:workspace });
+    if (error || typeof data !== 'number') throw new Error(error?.message ?? 'Another session changed the workspace. Back up your changes, reload, and reapply them.');
+    revision = data;
+    savedPayload = serialized;
+  } catch (error) {
     blocked = true;
-    throw new Error(error?.message ?? 'Another session changed the workspace. Back up your changes, reload, and reapply them.');
+    throw error;
   }
-  revision = data;
-  savedPayload = serialized;
 }

@@ -1,5 +1,6 @@
 import type { SettlementWorkspace } from '../types/settlement';
 import { calculateSettlement, recordKey, titleKey } from './settlementEngine.ts';
+import { canonicalJson } from './canonicalJson.ts';
 
 export function validateWorkspace(value: unknown): asserts value is SettlementWorkspace {
   if (!value || typeof value !== 'object') throw new Error('Invalid workspace backup.');
@@ -41,7 +42,7 @@ export function validateWorkspace(value: unknown): asserts value is SettlementWo
     const names = new Set(expected.catalog.filter(t=>titleIds.has(t.id)).flatMap(t=>[t.name,...t.aliases].map(titleKey)));
     const expectedKeys = expected.records.filter(r=>r.date>=s.startDate&&r.date<=s.endDate&&names.has(titleKey(r.content))).map(recordKey);
     if (JSON.stringify(expectedKeys)!==JSON.stringify(s.recordKeys)) throw new Error('Saved statement consumption identities do not match its source inputs.');
-    if (!source.providers.some(p=>p.id===s.providerId&&p.name===s.provider) || !rows.length || rows.some(r=>r.grossCents===null||r.payoutCents===null) || JSON.stringify(rows)!==JSON.stringify(s.rows) || rows.reduce((n,r)=>n+(r.grossCents??0),0)!==s.grossCents || rows.reduce((n,r)=>n+(r.payoutCents??0),0)!==s.payoutCents || JSON.stringify(expected.months)!==JSON.stringify(s.monthly)) throw new Error('Saved statement does not reconcile to its frozen inputs.');
+    if (!source.providers.some(p=>p.id===s.providerId&&p.name===s.provider) || !rows.length || rows.some(r=>r.grossCents===null||r.payoutCents===null) || canonicalJson(rows)!==canonicalJson(s.rows) || rows.reduce((n,r)=>n+(r.grossCents??0),0)!==s.grossCents || rows.reduce((n,r)=>n+(r.payoutCents??0),0)!==s.payoutCents || canonicalJson(expected.months)!==canonicalJson(s.monthly)) throw new Error('Saved statement does not reconcile to its frozen inputs.');
   }
   for (const event of w.events) if (!event || typeof event.id!=='string' || typeof event.at!=='string' || typeof event.message!=='string') throw new Error('Invalid change history in backup.');
   calculateSettlement(w,{startDate:'',endDate:'',providerId:'',query:''});

@@ -9,6 +9,8 @@ import { findPaidOverlap, calculateSettlement, catalogWithDiscoveredTitles, chec
 import { parseCsvContent } from './services/csvParser';
 import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
 import { validateWorkspace } from './services/settlementValidation';
+import { canonicalJson } from './services/canonicalJson';
+import { supabase, workspaceId } from './services/cloudClient';
 import { downloadFile, statementPdf, titleReportCsv } from './services/settlementExports';
 import { deleteProviderAccount, restoreProviderAccount } from './services/providerLifecycle';
 import { CatalogManager } from './components/settlement/CatalogManager';
@@ -63,6 +65,20 @@ export default function SettlementApp() {
   const backupRef = useRef<HTMLInputElement>(null);
   const saveQueue = useRef(Promise.resolve());
   const revision = useRef(0);
+  const [availableHistoryMonths, setAvailableHistoryMonths] = useState<string[]>(historyMonths);
+
+  useEffect(() => {
+    if (!__BAZE_CLOUD__ || !supabase) return;
+    let active = true;
+    Promise.resolve(supabase.from('baze_workbook_history').select('months:payload->months').eq('workspace_id', workspaceId).single())
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error || !Array.isArray(data?.months) || !data.months.every(m => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m))) {
+          setError('Historical reporting months could not be loaded. Reload to retry.');
+        } else setAvailableHistoryMonths(data.months as string[]);
+      }).catch(() => { if (active) setError('Historical reporting months could not be loaded. Reload to retry.'); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -109,7 +125,7 @@ export default function SettlementApp() {
   const selectedGross = total(selectedRows, 'grossCents');
   const selectedPayout = total(selectedRows.filter(r => r.providerId), 'payoutCents');
   const unassignedGross = total(result.unassigned, 'grossCents');
-  const monthKeys = [...new Set([...historyMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort();
+  const monthKeys = [...new Set([...availableHistoryMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort();
   const invalidRange = !!(startDate && endDate && startDate > endDate);
   const selectedMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && startDate.endsWith('-01') &&
     endDate === new Date(Date.UTC(Number(startDate.slice(0, 4)), Number(startDate.slice(5, 7)), 0)).toISOString().slice(0, 10) ? startDate.slice(0, 7) : 'custom';
@@ -180,8 +196,9 @@ export default function SettlementApp() {
       const monthly = result!.months;
       if (selectedRows.some(r => r.payoutCents === null) || monthly.some(m => !m.complete || (!m.qualifiedViews && (m.poolCents ?? 0) > 0))) throw new Error('Enter all monthly revenues and confirm that each month’s consumption reports are complete and has qualified views before saving a reviewed statement.');
       const inputs = structuredClone({ reports: w.imports, providers: w.providers, titles: catalog, monthlyPools: w.monthlyPools });
-      const inputDigest = await sha256(new TextEncoder().encode(JSON.stringify({ startDate, endDate, providerId, inputs })));
-      if (w.statements.some(s => s.inputDigest === inputDigest)) throw new Error('This exact provider statement has already been saved. Open it in Saved statements.');
+      const serializedInputs = canonicalJson({ startDate, endDate, providerId, inputs });
+      const inputDigest = await sha256(new TextEncoder().encode(serializedInputs));
+      if (w.statements.some(s => s.inputDigest === inputDigest || canonicalJson({ startDate:s.startDate, endDate:s.endDate, providerId:s.providerId, inputs:s.inputs }) === serializedInputs)) throw new Error('This exact provider statement has already been saved. Open it in Saved statements.');
       const titleIds = new Set(selectedRows.map(r => r.titleId));
       const names = new Set(catalog.filter(t => titleIds.has(t.id)).flatMap(t => [t.name, ...t.aliases].map(titleKey)));
       const keys = result!.records.filter(r => (!startDate || r.date >= startDate) && (!endDate || r.date <= endDate) && names.has(titleKey(r.content))).map(recordKey);
@@ -246,7 +263,7 @@ export default function SettlementApp() {
         </section>
         {tab === 'history' && !invalidRange && <Suspense fallback={<Empty>Loading historical workbook…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
         {tab === 'analytics' && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={startDate} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
-        {['overview','reports'].includes(tab) && !selectedRows.length && historyMonths.some(m=>(!startDate||`${m}-31`>=startDate)&&(!endDate||`${m}-01`<=endDate)) && <div className="alert warning" role="status"><span>This period has historical workbook records. Open Workbook history to view recorded provider figures.</span><button className="text-button" onClick={()=>setTab('history')}>Open workbook history</button></div>}
+        {['overview','reports'].includes(tab) && !selectedRows.length && availableHistoryMonths.some(m=>(!startDate||`${m}-31`>=startDate)&&(!endDate||`${m}-01`<=endDate)) && <div className="alert warning" role="status"><span>This period has historical workbook records. Open Workbook history to view recorded provider figures.</span><button className="text-button" onClick={()=>setTab('history')}>Open workbook history</button></div>}
         {invalidRange && <div className="alert error" role="alert">The start date must be on or before the end date.</div>}
         {['overview', 'reports', 'reconcile'].includes(tab) && <>
           <div className="metric-grid">

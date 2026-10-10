@@ -1,4 +1,4 @@
--- Deployment draft. Apply to the intended project only after reviewing existing schema.
+-- Application schema. Applied migrations are tracked under supabase/migrations/.
 -- Team membership is provisioned by a database administrator, never by the browser.
 begin;
 create schema if not exists baze_private;
@@ -9,7 +9,7 @@ create table public.baze_workspaces (
   payload jsonb not null,
   revision integer not null default 0 check (revision >= 0),
   updated_at timestamptz not null default now(),
-  constraint workspace_shape check (
+  constraint workspace_shape check ((
     payload ?& array['schemaVersion','providers','titles','imports','monthlyPools','events','statements']
     and payload->>'schemaVersion' = '1'
     and jsonb_typeof(payload->'providers') = 'array'
@@ -18,16 +18,17 @@ create table public.baze_workspaces (
     and jsonb_typeof(payload->'monthlyPools') = 'object'
     and jsonb_typeof(payload->'events') = 'array'
     and jsonb_typeof(payload->'statements') = 'array'
-  )
+  ) is true)
 );
 create table public.baze_workspace_members (
   workspace_id uuid not null references public.baze_workspaces(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
   primary key (user_id, workspace_id)
 );
+create index baze_workspace_members_workspace_idx on public.baze_workspace_members(workspace_id);
 create table public.baze_workbook_history (
   workspace_id uuid primary key references public.baze_workspaces(id) on delete cascade,
-  payload jsonb not null check (jsonb_typeof(payload->'sections') = 'array')
+  payload jsonb not null check ((jsonb_typeof(payload->'sections') = 'array') is true)
 );
 create table baze_private.workspace_revisions (
   workspace_id uuid not null,
@@ -64,6 +65,27 @@ declare previous_statement jsonb; next_statement jsonb;
 begin
   if auth.uid() is null and current_setting('role', true) in ('anon','authenticated') then
     raise exception 'A signed-in workspace member is required';
+  end if;
+  if (jsonb_typeof(new.payload->'statements') = 'array') is not true then
+    raise exception 'Statements must be an array';
+  end if;
+  if exists (select 1 from jsonb_array_elements(new.payload->'statements') s
+    where jsonb_typeof(s->'id') is distinct from 'string' or coalesce(s->>'id','') = ''
+      or coalesce(s->>'status','') not in ('reviewed','paid')
+      or jsonb_typeof(s->'recordKeys') is distinct from 'array') then
+    raise exception 'Invalid statement identity, status or consumption identities';
+  end if;
+  if exists (select 1 from jsonb_array_elements(new.payload->'statements') s group by s->>'id' having count(*) > 1) then
+    raise exception 'Duplicate statement IDs';
+  end if;
+  if exists (select 1 from jsonb_array_elements(new.payload->'statements') s
+    where s->>'status' = 'paid' and (coalesce(btrim(s->>'paymentReference'),'') = '' or coalesce(s->>'paidAt','') = '')) then
+    raise exception 'Payment reference and date required';
+  end if;
+  if exists (select 1 from jsonb_array_elements(new.payload->'statements') s,
+      lateral jsonb_array_elements_text(s->'recordKeys') k
+    where s->>'status' = 'paid' group by k.value having count(distinct s->>'id') > 1) then
+    raise exception 'Consumption already appears in another paid statement';
   end if;
   if tg_op = 'UPDATE' then
     for previous_statement in select value from jsonb_array_elements(old.payload->'statements') loop

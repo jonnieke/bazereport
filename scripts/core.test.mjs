@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateSettlement, checkImport, uniqueRecords } from '../src/services/settlementEngine.ts';
+import { calculateSettlement, checkImport, uniqueRecords, recordKey } from '../src/services/settlementEngine.ts';
+import { canonicalJson } from '../src/services/canonicalJson.ts';
 import { parseCsvContent } from '../src/services/csvParser.ts';
 import { deleteProviderAccount, restoreProviderAccount } from '../src/services/providerLifecycle.ts';
 import { buildPerformance } from '../src/services/performanceAnalytics.ts';
@@ -18,6 +19,19 @@ function fixture() {
   };
 }
 const period={startDate:'2026-09-01',endDate:'2026-09-30',providerId:'',query:''};
+test('saved statements validate after jsonb key reordering while rejecting altered amounts',()=>{
+  const workspace=fixture();
+  const selected={...period,providerId:'example-owner'};
+  const result=calculateSettlement(workspace,selected);
+  const rows=result.visibleRows;
+  workspace.statements.push({id:'synthetic-statement',createdAt:'2026-10-01T00:00:00Z',providerId:'example-owner',provider:'Example owner',startDate:selected.startDate,endDate:selected.endDate,rows,monthly:result.months,sourceNames:['synthetic.csv'],recordKeys:result.records.filter(r=>r.date>=selected.startDate&&r.date<=selected.endDate&&r.content==='Example Alpha').map(recordKey),inputDigest:'synthetic-digest',inputs:{reports:structuredClone(workspace.imports),providers:structuredClone(workspace.providers),titles:structuredClone(result.catalog),monthlyPools:structuredClone(workspace.monthlyPools)},grossCents:rows.reduce((n,r)=>n+r.grossCents,0),payoutCents:rows.reduce((n,r)=>n+r.payoutCents,0),status:'reviewed',paymentReference:'',paidAt:null});
+  validateWorkspace(workspace);
+  const reordered=JSON.parse(canonicalJson(workspace));
+  validateWorkspace(reordered);
+  assert.equal(canonicalJson(workspace),canonicalJson(reordered));
+  reordered.statements[0].rows[0].payoutCents++;
+  assert.throws(()=>validateWorkspace(reordered),/does not reconcile/);
+});
 test('global monthly allocation includes unassigned content and is unchanged by provider filtering',()=>{
   const workspace=fixture();validateWorkspace(workspace);
   const all=calculateSettlement(workspace,period);

@@ -18,7 +18,7 @@ A fresh development checkout starts with an empty workspace. On the original wor
 
 Production builds always use authenticated cloud mode. Configure the browser-safe values in `.env.example` in Vercel. With missing configuration, the site shows a setup-pending screen. Supabase URL, publishable key and workspace ID are required. Never expose a service-role key or personal access token.
 
-The cloud implementation is prepared, but database provisioning, user membership, Auth redirect settings and data migration still require setup and live verification. `supabase/schema.sql` is a draft, not an applied migration. Linking the CLI does not apply it.
+The production workspace is provisioned in Supabase with member-only access. Applied schema migrations are tracked in `supabase/migrations/`; `supabase/schema.sql` documents the schema. Browser-safe environment values are configured in Vercel. First access uses an administrator-generated one-time setup link; invited users then sign in with email and password. Custom SMTP is not configured, so password recovery requires an administrator-generated setup link.
 
 ## Data protection
 
@@ -53,5 +53,5 @@ Analytics compare a calendar month with the previous calendar month, or a custom
 - `src/services/cloudStorage.ts`: authenticated load and revision-checked save.
 - `src/services/performanceAnalytics.ts`: provider/title comparisons.
 - `src/components/settlement/`: operational screens, analytics and history.
-- `supabase/schema.sql`: draft membership, RLS, snapshots and statement protections.
+- `supabase/schema.sql`: membership, RLS, snapshots and statement protections.
 - `vercel.json`: deployment configuration.
