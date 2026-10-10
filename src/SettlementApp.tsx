@@ -1,0 +1,320 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, CheckCircle2, CircleDollarSign, FileCheck2, FileText, FolderOpen, LayoutDashboard, Link2, Plus, Search, ShieldCheck, Upload, Users, AlertTriangle } from 'lucide-react';
+import seed from './data/emptyWorkspace.json';
+import historyMonths from './data/emptyMonths.json';
+const WorkbookHistoryReport = lazy(() => import('./components/settlement/WorkbookHistoryReport'));
+const PerformanceAnalytics = lazy(() => import('./components/settlement/PerformanceAnalytics'));
+import type { CatalogTitle, ImportedReport, MonthlyPool, ProviderStatement, SettlementProvider, SettlementWorkspace } from './types/settlement';
+import { findPaidOverlap, calculateSettlement, catalogWithDiscoveredTitles, checkImport, csvText, money, recordKey, sha256, titleKey } from './services/settlementEngine';
+import { parseCsvContent } from './services/csvParser';
+import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
+import { validateWorkspace } from './services/settlementValidation';
+import { downloadFile, statementPdf, titleReportCsv } from './services/settlementExports';
+import { deleteProviderAccount, restoreProviderAccount } from './services/providerLifecycle';
+import { CatalogManager } from './components/settlement/CatalogManager';
+import { RevenueManager } from './components/settlement/RevenueManager';
+import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
+
+type Tab = 'analytics' | 'history' | 'overview' | 'reports' | 'reconcile' | 'catalog' | 'revenues' | 'imports' | 'statements';
+const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
+  { id: 'reports', label: 'Provider reports', icon: FileText },
+  { id: 'history', label: 'Workbook history', icon: FileText },
+  { id: 'reconcile', label: 'Reconciliation', icon: Link2 },
+  { id: 'catalog', label: 'Providers & titles', icon: Users },
+  { id: 'revenues', label: 'Monthly revenues', icon: CircleDollarSign },
+  { id: 'imports', label: 'Uploaded reports', icon: FolderOpen },
+  { id: 'statements', label: 'Saved statements', icon: FileCheck2 },
+];
+const labels: Record<Tab, string> = {
+  analytics: 'Provider & title performance analytics',
+  history: 'Historical provider reconciliation',
+  overview: 'Your provider payment workspace', reports: 'Provider performance & earnings',
+  reconcile: 'Reconcile title ownership', catalog: 'Manage providers & titles',
+  revenues: 'Enter actual monthly revenue', imports: 'Upload & manage consumption reports',
+  statements: 'Reviewed statements & payment records',
+};
+const total = (rows: { grossCents: number | null; payoutCents: number | null }[], field: 'grossCents' | 'payoutCents') =>
+  rows.some(r => r[field] === null) ? null : rows.reduce((n, r) => n + (r[field] ?? 0), 0);
+const cloneSeed = () => structuredClone(seed) as SettlementWorkspace;
+
+export default function SettlementApp() {
+  const [workspace, setWorkspace] = useState<SettlementWorkspace | null>(null);
+  const [tab, setTab] = useState<Tab>('overview');
+  const [startDate, setStartDate] = useState('2026-08-01');
+  const [endDate, setEndDate] = useState('2026-08-31');
+  const [providerId, setProviderId] = useState('');
+  const [query, setQuery] = useState('');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [storageBlocked, setStorageBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [pendingImport, setPendingImport] = useState<ImportedReport | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<SettlementWorkspace | null>(null);
+  const [removeImport, setRemoveImport] = useState<ImportedReport | null>(null);
+  const [payment, setPayment] = useState<ProviderStatement | null>(null);
+  const [paymentReference, setPaymentReference] = useState('');
+  const [activeStatement, setActiveStatement] = useState<ProviderStatement | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const backupRef = useRef<HTMLInputElement>(null);
+  const saveQueue = useRef(Promise.resolve());
+  const revision = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    loadWorkspace().then(saved => {
+      const w = saved ?? cloneSeed(); validateWorkspace(w);
+      if (active) setWorkspace(w);
+    }).catch(e => {
+      if (active) {
+        if (__BAZE_CLOUD__) { setError(`Cloud workspace could not be opened: ${e.message}`); setStorageBlocked(true); return; }
+        setError(`Saved workspace could not be opened: ${e.message}. Automatic saving is disabled to preserve your existing data. The source workspace is available in memory; download a backup of any changes.`);
+        setStorageBlocked(true); setSaveFailed(true);
+        setWorkspace(cloneSeed());
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!workspace || storageBlocked) return;
+    const rev = ++revision.current; setSaving(true);
+    saveQueue.current = saveQueue.current.catch(() => {}).then(() => saveWorkspace(workspace)).then(() => {
+      if (rev === revision.current) { setSaving(false); setSaveFailed(false); }
+    }).catch(e => { setSaving(false); setSaveFailed(true); setError(`Changes are not saved: ${e.message}. Download a workspace backup.`); });
+  }, [workspace, storageBlocked]);
+
+  useEffect(() => {
+    const guard = (e: BeforeUnloadEvent) => { if (saving || saveFailed) e.preventDefault(); };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [saving, saveFailed]);
+
+  const allResult = useMemo(() => workspace ? calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' }) : null, [workspace]);
+  const result = useMemo(() => workspace ? calculateSettlement(workspace, { startDate, endDate, providerId, query: '' }) : null, [workspace, startDate, endDate, providerId]);
+  if (__BAZE_CLOUD__ && storageBlocked && !workspace) return <div className="loading-screen"><h1>Workspace access unavailable</h1><p role="alert">{error}</p><p>Your account must be added to this workspace before data can be loaded.</p><button className="button secondary" onClick={()=>window.location.reload()}>Retry</button></div>;
+  if (!workspace || !result || !allResult) return <div className="loading-screen"><span className="brand-mark">b.</span><h1>Opening your reconciliation workspace…</h1></div>;
+
+  const w = workspace;
+  const catalog = allResult.catalog;
+  const sortedProviders = w.providers.filter(p=>!p.deletedAt).sort((a, b) => a.name.localeCompare(b.name));
+  const reportProviders = tab === 'history' ? [...w.providers].sort((a,b)=>a.name.localeCompare(b.name)) : sortedProviders;
+  const selectedRows = result.visibleRows;
+  const displayedRows = selectedRows.filter(r => `${r.title} ${r.provider}`.toLowerCase().includes(query.toLowerCase()));
+  const selectedProvider = w.providers.find(p => p.id === providerId && !p.deletedAt);
+  const selectedGross = total(selectedRows, 'grossCents');
+  const selectedPayout = total(selectedRows.filter(r => r.providerId), 'payoutCents');
+  const unassignedGross = total(result.unassigned, 'grossCents');
+  const monthKeys = [...new Set([...historyMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort();
+  const invalidRange = !!(startDate && endDate && startDate > endDate);
+  const selectedMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && startDate.endsWith('-01') &&
+    endDate === new Date(Date.UTC(Number(startDate.slice(0, 4)), Number(startDate.slice(5, 7)), 0)).toISOString().slice(0, 10) ? startDate.slice(0, 7) : 'custom';
+
+  function selectReportingMonth(month: string) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+    const lastDay = new Date(`${month}-01T00:00:00Z`);
+    lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
+    setStartDate(`${month}-01`);
+    setEndDate(lastDay.toISOString().slice(0, 10));
+    if (['overview','reports','history'].includes(tab) && (historyMonths as string[]).includes(month) && !w.imports.some(i=>i.records.some(r=>r.date.startsWith(month)))) setTab('history');
+  }
+
+  function update(message: string, transform: (previous: SettlementWorkspace) => SettlementWorkspace) {
+    setWorkspace(previous => {
+      if (!previous) return previous;
+      const next = transform(previous);
+      return { ...next, events: [{ id: crypto.randomUUID(), at: new Date().toISOString(), message }, ...next.events] };
+    });
+    setNotice(message); setError('');
+  }
+  function saveTitle(title: CatalogTitle) {
+    update(`Saved title: ${title.name}`, previous => ({ ...previous, titles: [...catalogWithDiscoveredTitles(previous).filter(t => t.id !== title.id), title] }));
+  }
+  function assignTitle(id: string, owner: string | null) { saveTitle({ ...catalog.find(t => t.id === id)!, providerId: owner }); }
+  function matchAlias(sourceId: string, targetId: string) {
+    const source = catalog.find(t => t.id === sourceId)!; const target = catalog.find(t => t.id === targetId)!;
+    update(`Matched “${source.name}” to “${target.name}”`, previous => ({
+      ...previous, titles: catalogWithDiscoveredTitles(previous).filter(t => t.id !== sourceId).map(t =>
+        t.id === targetId ? { ...t, aliases: [...new Set([...t.aliases, source.name, ...source.aliases])] } : t),
+    }));
+  }
+  function deleteProvider(id: string) {
+    const provider = w.providers.find(p=>p.id===id)!;
+    update(`Deleted provider account: ${provider.name}`, previous=>deleteProviderAccount(previous,id,new Date().toISOString()));
+    if(providerId===id)setProviderId('');
+  }
+  function restoreProvider(id: string) {
+    const provider = w.providers.find(p=>p.id===id)!;
+    update(`Restored provider account: ${provider.name}`, previous=>restoreProviderAccount(previous,id));
+  }
+  function saveProvider(provider: SettlementProvider) {
+    update(`Saved provider: ${provider.name}`, previous => ({ ...previous, providers: [...previous.providers.filter(p => p.id !== provider.id), provider] }));
+  }
+  function savePool(month: string, pool: MonthlyPool) {
+    update(`Updated revenue controls for ${month}`, previous => ({ ...previous, monthlyPools: { ...previous.monthlyPools, [month]: pool } }));
+  }
+  async function stageCsv(file: File) {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      if (!file.name.toLowerCase().endsWith('.csv')) throw new Error('Choose a CSV consumption report. The reconciliation workbook supplies the starting catalog; it is not a consumption report.');
+      if (file.size > 25 * 1024 * 1024) throw new Error('This report is larger than 25 MB. Split it into monthly consumption reports.');
+      const bytes = await file.arrayBuffer(); const records = parseCsvContent(new TextDecoder().decode(bytes));
+      if (!records.length) throw new Error('The file has no consumption rows.');
+      const dates = records.map(r => r.date).sort(); const period = file.name.match(/(\d{4}-\d{2}-\d{2})-to-(\d{4}-\d{2}-\d{2})/);
+      const report: ImportedReport = { id: crypto.randomUUID(), name: file.name, sha256: await sha256(bytes), importedAt: new Date().toISOString(), startDate: period?.[1] ?? dates[0], endDate: period?.[2] ?? dates.at(-1)!, records };
+      if (records.some(r => r.date < report.startDate || r.date > report.endDate)) throw new Error('The report contains dates outside the period in its filename. Correct the report before importing.');
+      setPendingImport(report);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Import failed.'); }
+    finally { setBusy(false); }
+  }
+  const importCheck = pendingImport ? checkImport(w, pendingImport) : null;
+
+  async function saveStatement() {
+    if (!selectedProvider || !selectedRows.length || invalidRange) return;
+    setBusy(true);
+    try {
+      const monthly = result!.months;
+      if (selectedRows.some(r => r.payoutCents === null) || monthly.some(m => !m.complete || (!m.qualifiedViews && (m.poolCents ?? 0) > 0))) throw new Error('Enter all monthly revenues and confirm that each month’s consumption reports are complete and has qualified views before saving a reviewed statement.');
+      const inputs = structuredClone({ reports: w.imports, providers: w.providers, titles: catalog, monthlyPools: w.monthlyPools });
+      const inputDigest = await sha256(new TextEncoder().encode(JSON.stringify({ startDate, endDate, providerId, inputs })));
+      if (w.statements.some(s => s.inputDigest === inputDigest)) throw new Error('This exact provider statement has already been saved. Open it in Saved statements.');
+      const titleIds = new Set(selectedRows.map(r => r.titleId));
+      const names = new Set(catalog.filter(t => titleIds.has(t.id)).flatMap(t => [t.name, ...t.aliases].map(titleKey)));
+      const keys = result!.records.filter(r => (!startDate || r.date >= startDate) && (!endDate || r.date <= endDate) && names.has(titleKey(r.content))).map(recordKey);
+      const dates = result!.records.map(r => r.date).sort();
+      const statement: ProviderStatement = {
+        id: `BZ-${crypto.randomUUID().slice(0, 8).toUpperCase()}`, createdAt: new Date().toISOString(),
+        providerId: selectedProvider.id, provider: selectedProvider.name, startDate: startDate || dates[0], endDate: endDate || dates.at(-1)!,
+        rows: structuredClone(selectedRows), monthly: structuredClone(monthly), sourceNames: w.imports.filter(i => i.records.some(r => keys.includes(recordKey(r)))).map(i => i.name),
+        recordKeys: keys, inputDigest, inputs, grossCents: total(selectedRows, 'grossCents')!, payoutCents: total(selectedRows, 'payoutCents')!,
+        status: 'reviewed', paymentReference: '', paidAt: null,
+      };
+      update(`Saved reviewed statement ${statement.id}`, previous => ({ ...previous, statements: [statement, ...previous.statements] }));
+      setActiveStatement(statement); setTab('statements');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save statement.'); }
+    finally { setBusy(false); }
+  }
+  function recordPayment() {
+    if (!payment || !paymentReference.trim()) return;
+    const overlapping = findPaidOverlap(w.statements, payment.recordKeys);
+    if (overlapping) { setError(`Payment overlaps already-paid statement ${overlapping.id}. The same consumption records cannot be paid twice, even after reassignment.`); setPayment(null); return; }
+    update(`Payment recorded for ${payment.id}: ${paymentReference.trim()}`, previous => ({ ...previous, statements: previous.statements.map(s => s.id === payment.id ? { ...s, status: 'paid', paymentReference: paymentReference.trim(), paidAt: new Date().toISOString() } : s) }));
+    setPayment(null); setPaymentReference('');
+  }
+  const providerSummaries = sortedProviders.map(p => {
+    const rows = result.rows.filter(r => r.providerId === p.id);
+    return { p, rows, views: rows.reduce((n, r) => n + r.qualifiedViews, 0), gross: total(rows, 'grossCents'), payout: total(rows, 'payoutCents') };
+  }).filter(p => p.rows.length).sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0));
+  function exportRegister() {
+    downloadFile(`baze-provider-register-${startDate || 'all'}-${endDate || 'all'}.csv`, csvText([
+      ['Period start', 'Period end', 'Provider', 'Qualified views', 'Gross KES', 'Provider payout KES', 'Status'],
+      ...providerSummaries.map(({ p, views, gross, payout }) => [startDate, endDate, p.name, views, gross === null ? null : gross / 100, payout === null ? null : payout / 100, payout === null ? 'Pending revenue' : 'Calculated; payment not recorded']),
+    ]));
+  }
+  const exportCurrent = () => downloadFile(`baze-${selectedProvider?.name ?? (providerId === 'unassigned' ? 'unassigned' : 'all-providers')}-${startDate}-${endDate}.csv`, titleReportCsv(selectedRows, startDate, endDate));
+
+  return <div className="workspace-shell">
+    <aside className="sidebar">
+      <a href="#" className="brand" onClick={e => { e.preventDefault(); setTab('overview'); }}><span className="brand-mark">b.</span><span>baze<span className="brand-caption">PROVIDER WORKSPACE</span></span></a>
+      <div className="sidebar-section">RECONCILIATION</div>
+      <nav aria-label="Workspace navigation">{tabs.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => { setTab(id); setQuery(''); }} className={tab === id ? 'nav-item active' : 'nav-item'} aria-current={tab === id ? 'page' : undefined}><Icon size={18}/><span>{label}</span>{id === 'reconcile' && result.unassigned.length > 0 && <span className="nav-count">{result.unassigned.length}</span>}</button>)}</nav>
+      <div className="sidebar-bottom"><ShieldCheck size={20}/><strong>Source-backed calculations</strong><p>Revenue allocated from uploaded qualified views. Every saved statement keeps its inputs.</p><span className="local-pill">{__BAZE_CLOUD__ ? 'Shared cloud workspace' : 'Browser-local workspace'}</span></div>
+    </aside>
+    <div className="workspace-main">
+      <header className="topbar"><div className="breadcrumb">Baze Analytics <span>/</span> Content provider operations</div><div className="topbar-status"><span className={`status-dot ${saving || saveFailed ? 'pending' : ''}`}/>{saveFailed ? 'Not saved — download backup' : saving ? 'Saving changes…' : __BAZE_CLOUD__ ? 'Saved to cloud' : 'Saved on this browser'}</div></header>
+      <main className="workspace-content">
+        <div className="page-heading"><div><span className="eyebrow">CONTENT PROVIDER OPERATIONS</span><h1>{labels[tab]}</h1><p>Turn consumption reports into clear, traceable provider payments.</p></div><div className="heading-actions"><DownloadButton onClick={() => downloadFile(`baze-workspace-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(w, null, 2), 'application/json')}>Backup workspace</DownloadButton><button className="button primary" disabled={busy} onClick={() => inputRef.current?.click()}><Upload size={16}/>{busy ? 'Processing…' : 'Upload report'}</button></div></div>
+        <input ref={inputRef} hidden type="file" accept=".csv,text/csv" aria-label="Upload consumption CSV" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void stageCsv(file); }}/>
+        <input ref={backupRef} hidden type="file" accept=".json,application/json" aria-label="Restore workspace backup" onChange={async e => {
+          const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+          try { if (file.size > 100 * 1024 * 1024) throw new Error('Backup exceeds 100 MB.'); const value: unknown = JSON.parse(await file.text()); validateWorkspace(value); setPendingBackup(value); }
+          catch (err) { setError(err instanceof Error ? err.message : 'Invalid backup.'); }
+        }}/>
+        {error && <div className="alert error" role="alert"><AlertTriangle size={18}/><span>{error}</span><button className="text-button" onClick={() => setError('')}>Dismiss</button></div>}
+        {notice && <div className="alert success" role="status"><CheckCircle2 size={18}/><span>{notice}</span><button className="text-button" onClick={() => setNotice('')}>Dismiss</button></div>}
+        <section className="report-filters" aria-label="Reporting period">
+          <label>Reporting month<input type="month" list="available-report-months" value={selectedMonth === 'custom' ? '' : selectedMonth} onInput={e => selectReportingMonth(e.currentTarget.value)} onChange={e => selectReportingMonth(e.currentTarget.value)}/><datalist id="available-report-months">{monthKeys.map(m => <option key={m} value={m}/>)}</datalist>{selectedMonth === 'custom' && <small>Custom date range</small>}</label>
+          <label>From<input type="date" value={startDate} onInput={e => setStartDate(e.currentTarget.value)} onChange={e => setStartDate(e.target.value)}/></label>
+          <label>To<input type="date" value={endDate} onInput={e => setEndDate(e.currentTarget.value)} onChange={e => setEndDate(e.target.value)}/></label>
+          <label className="provider-filter">Content provider<select value={providerId} onChange={e => setProviderId(e.target.value)}><option value="">All providers</option><option value="unassigned">Unassigned titles</option>{reportProviders.map(p => <option key={p.id} value={p.id}>{p.name}{p.deletedAt ? ' (deleted account)' : ''}</option>)}</select></label>
+          <button className="text-button" onClick={() => { const dates = tab==='history' ? historyMonths.flatMap(m=>{const d=new Date(`${m}-01T00:00:00Z`);d.setUTCMonth(d.getUTCMonth()+1,0);return [`${m}-01`,d.toISOString().slice(0,10)];}).sort() : allResult.records.map(r => r.date).sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); }}>All dates</button>
+          {['overview','reports','history'].includes(tab) && <label>Report source<select aria-label="Report source" value={tab === 'history' ? 'history' : 'uploads'} onChange={e=>setTab(e.target.value === 'history' ? 'history' : 'reports')}><option value="uploads">Consumption uploads</option><option value="history">Historical workbook</option></select></label>}
+        </section>
+        {tab === 'history' && !invalidRange && <Suspense fallback={<Empty>Loading historical workbook…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
+        {tab === 'analytics' && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={startDate} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
+        {['overview','reports'].includes(tab) && !selectedRows.length && historyMonths.some(m=>(!startDate||`${m}-31`>=startDate)&&(!endDate||`${m}-01`<=endDate)) && <div className="alert warning" role="status"><span>This period has historical workbook records. Open Workbook history to view recorded provider figures.</span><button className="text-button" onClick={()=>setTab('history')}>Open workbook history</button></div>}
+        {invalidRange && <div className="alert error" role="alert">The start date must be on or before the end date.</div>}
+        {['overview', 'reports', 'reconcile'].includes(tab) && <>
+          <div className="metric-grid">
+            <div className="metric"><span>Qualified views</span><strong>{selectedRows.reduce((n, r) => n + r.qualifiedViews, 0).toLocaleString()}</strong><small>{selectedRows.reduce((n, r) => n + r.totalViews, 0).toLocaleString()} total views in selection</small></div>
+            <div className="metric"><span>Gross allocation</span><strong>{money(selectedGross)}</strong><small>{result.months.length} monthly revenue pools in range</small></div>
+            <div className="metric accent"><span>Provider payouts</span><strong>{money(selectedPayout)}</strong><small>Assigned titles · before payment recording</small></div>
+            <button className="metric metric-button" onClick={() => setTab('reconcile')}><span>Unassigned titles</span><strong>{result.unassigned.length}<ArrowRight size={22}/></strong><small>{money(unassignedGross)} gross awaiting ownership</small></button>
+          </div>
+          {result.missingMonths.length > 0 && <div className="alert warning"><AlertTriangle size={18}/><span>Revenue is missing for {result.missingMonths.join(', ')}. Payouts containing those months remain pending.</span><button className="text-button" onClick={() => setTab('revenues')}>Add revenue</button></div>}
+        </>}
+        {tab === 'overview' && <>
+          <div className="overview-split"><section className="intro-card"><span className="badge green">MONTHLY PAYMENT WORKFLOW</span><h2>A clear path from views<br/>to provider earnings.</h2><p>Upload all report categories, reconcile title ownership, and enter the month's actual revenue. Then review and save a provider statement.</p><button className="button primary" onClick={() => setTab('reports')}>Open provider reports<ArrowRight size={16}/></button></section><div className="workflow-steps"><StepLink number="01" title="Import consumption reports" text={`${w.imports.length} reports · ${allResult.records.length} unique rows`} onClick={() => setTab('imports')}/><StepLink number="02" title="Reconcile your catalog" text={`${result.unassigned.length} active titles need a provider`} onClick={() => setTab('reconcile')}/><StepLink number="03" title="Review revenue & statements" text="Monthly pools, shares, and frozen payment records" onClick={() => setTab('revenues')}/></div></div>
+          <Panel title="Provider earnings in this period" eyebrow="PAYMENT OVERVIEW" action={<DownloadButton onClick={exportRegister} disabled={invalidRange}>Export register</DownloadButton>}>
+            {providerSummaries.length ? <div className="table-scroll"><table><thead><tr><th>Content provider</th><th className="numeric">Active titles</th><th className="numeric">Qualified views</th><th className="numeric">Gross allocation</th><th className="numeric">Provider payout</th><th/></tr></thead><tbody>{providerSummaries.map(({ p, rows, views, gross, payout }) => <tr key={p.id}><td><strong>{p.name}</strong><small>{p.sharePct}% default agreement</small></td><td className="numeric">{rows.length}</td><td className="numeric">{views.toLocaleString()}</td><td className="numeric">{money(gross)}</td><td className="numeric payout">{money(payout)}</td><td><button className="text-button" onClick={() => { setProviderId(p.id); setTab('reports'); }}>View report<ArrowRight size={14}/></button></td></tr>)}</tbody></table></div> : <Empty>No assigned titles have consumption in this period.</Empty>}
+          </Panel>
+          <Panel title="Monthly allocation controls" eyebrow="RECONCILIATION"><div className="table-scroll"><table><thead><tr><th>Month</th><th>Uploaded qualified views</th><th>Workbook control</th><th>Revenue pool</th><th>Report completeness</th></tr></thead><tbody>{result.months.map(m => <tr key={m.month}><td>{m.month}</td><td>{m.qualifiedViews}</td><td>{m.controlViews ?? 'Not entered'}{m.controlViews !== null && m.controlViews !== m.qualifiedViews && <small className="warning-text">Difference: {m.qualifiedViews - m.controlViews}</small>}</td><td>{money(m.poolCents)}</td><td><span className={`badge ${m.complete ? 'green' : 'amber'}`}>{m.complete ? 'Confirmed complete' : 'Needs confirmation'}</span></td></tr>)}</tbody></table></div><p className="panel-description">Each monthly pool is divided by all uploaded qualified views, including unassigned titles. Filters never redistribute the full pool to a single provider.</p></Panel>
+        </>}
+        {tab === 'reports' && <Panel title={selectedProvider ? `${selectedProvider.name} statement` : 'Title performance & revenue'} eyebrow={`${startDate || 'First date'} to ${endDate || 'Latest date'}`} action={<div className="heading-actions"><DownloadButton onClick={exportCurrent} disabled={invalidRange}>Export CSV</DownloadButton><button className="button primary" disabled={!selectedProvider || !selectedRows.length || invalidRange || busy} onClick={() => void saveStatement()}><FileCheck2 size={16}/>Save reviewed statement</button></div>}>
+          <div className="table-toolbar"><label className="search-field"><Search size={16}/><input placeholder="Find a title…" aria-label="Search report titles" value={query} onChange={e => setQuery(e.target.value)}/></label><span className="muted">{selectedRows.length} titles · Exports include all titles for the selected provider and dates</span></div>
+          {!selectedProvider && <p className="panel-description">Select a content provider to save a statement with frozen source inputs. CSV exports can also include all providers or unassigned titles.</p>}
+          <TitleTable rows={displayedRows} providers={sortedProviders} catalog={catalog}/>
+        </Panel>}
+        {tab === 'reconcile' && <Panel title="Titles awaiting provider assignment" eyebrow="UNASSIGNED EARNINGS" action={<DownloadButton onClick={() => downloadFile(`baze-unassigned-${startDate}-${endDate}.csv`, titleReportCsv(result.unassigned, startDate, endDate))}>Export unassigned</DownloadButton>}>
+          <p className="panel-description">The source report's provider label is a distribution account, not proof of content ownership. Assign each title to its owner, or match a spelling variant to an existing catalog title. Unassigned revenue stays in this queue until resolved.</p>
+          <TitleTable rows={result.unassigned} onProvider={assignTitle} onAlias={matchAlias} providers={sortedProviders} catalog={catalog}/>
+        </Panel>}
+        {tab === 'catalog' && <CatalogManager titles={catalog} providers={w.providers} onSaveTitle={saveTitle} onSaveProvider={saveProvider} onDeleteProvider={deleteProvider} onRestoreProvider={restoreProvider}/>}
+        {tab === 'revenues' && <RevenueManager months={allResult.months} pools={w.monthlyPools} onSave={savePool}/>}
+        {tab === 'imports' && <>
+          <Panel title="Consumption report library" eyebrow="SOURCE DATA" action={<button className="button primary" onClick={() => inputRef.current?.click()} disabled={busy}><Plus size={16}/>Upload CSV</button>}>
+            <p className="panel-description">Upload each category report for the month. Identical rows are counted once across overlapping reports. Conflicting revisions require removal of the superseded report before import. Removing a report does not alter saved statements.</p>
+            <div className="table-scroll"><table><thead><tr><th>Report filename</th><th>Reporting period</th><th className="numeric">Source rows</th><th className="numeric">Qualified views</th><th/></tr></thead><tbody>{w.imports.map(i => <tr key={i.id}><td><strong>{i.name}</strong><small>SHA-256 {i.sha256.slice(0, 16)}…</small></td><td>{i.startDate}<small>to {i.endDate}</small></td><td className="numeric">{i.records.length}</td><td className="numeric">{i.records.reduce((n, r) => n + r.qualifiedViews, 0).toLocaleString()}</td><td><button className="text-button danger" onClick={() => setRemoveImport(i)}>Remove</button></td></tr>)}</tbody></table></div>
+            <div className="source-footer"><span><strong>{allResult.records.length}</strong> unique consumption rows in the workspace</span><button className="text-button" onClick={() => backupRef.current?.click()}>Restore workspace backup</button></div>
+          </Panel>
+          <Panel title="Change history" eyebrow="RECENT WORKSPACE CHANGES">{w.events.length ? <div className="event-list">{w.events.slice((historyPage - 1) * 15, historyPage * 15).map(e => <div key={e.id}><CheckCircle2 size={16}/><span>{e.message}<small>{new Date(e.at).toLocaleString('en-KE')}</small></span></div>)}<div className="pagination"><button disabled={historyPage === 1} onClick={() => setHistoryPage(p => p - 1)}>Previous</button><span>Page {historyPage}</span><button disabled={historyPage * 15 >= w.events.length} onClick={() => setHistoryPage(p => p + 1)}>Next</button></div></div> : <Empty>Your changes will appear here. The four supplied reports and workbook catalog are loaded as the starting workspace.</Empty>}</Panel>
+        </>}
+        {tab === 'statements' && <Panel title="Saved provider statements" eyebrow="FROZEN INPUTS & PAYMENT REFERENCES">
+          <p className="panel-description">Statements keep the source reports, title mappings, monthly revenues, and shares used at review. Later edits do not rewrite them. Recording payment logs a payment you made separately; this app does not transfer funds.</p>
+          {w.statements.length ? <div className="table-scroll"><table><thead><tr><th>Statement / provider</th><th>Period</th><th className="numeric">Payout</th><th>Status</th><th>Actions</th></tr></thead><tbody>{w.statements.map(s => <tr key={s.id}><td><strong>{s.provider}</strong><small>{s.id}</small></td><td>{s.startDate}<small>to {s.endDate}</small></td><td className="numeric payout">{money(s.payoutCents)}</td><td><span className={`badge ${s.status === 'paid' ? 'green' : 'amber'}`}>{s.status === 'paid' ? 'Payment recorded' : 'Reviewed'}</span><small>{s.paymentReference}</small></td><td><div className="row-actions"><button className="text-button" onClick={() => setActiveStatement(s)}>Open</button><button className="text-button" onClick={() => void statementPdf(s).catch(e => setError(e.message))}>PDF</button>{s.status !== 'paid' && <button className="text-button" onClick={() => { setPayment(s); setPaymentReference(''); }}>Record payment</button>}</div></td></tr>)}</tbody></table></div> : <Empty>No statements saved yet. Select a provider in Provider reports, review the period, and save its statement.</Empty>}
+        </Panel>}
+        <footer className="workspace-footer"><span>Baze · Content provider reconciliation</span><span>{__BAZE_CLOUD__ ? 'Shared workspace. Keep regular backups and check save status.' : 'Data stays in this browser. Keep regular workspace backups.'}</span></footer>
+      </main>
+    </div>
+    {pendingImport && importCheck && <Dialog title="Review consumption import" onClose={() => setPendingImport(null)}><div className="form-stack">
+      <p className="filename">{pendingImport.name}</p><div className="import-stats"><div><strong>{importCheck.newRows}</strong><small>New rows</small></div><div><strong>{importCheck.duplicateRows}</strong><small>Duplicate rows skipped</small></div><div><strong>{importCheck.conflicts.length}</strong><small>Conflicting rows</small></div></div><p>{pendingImport.startDate} to {pendingImport.endDate}</p>
+      {importCheck.duplicateFile && <div className="alert warning">This exact file is already in the workspace.</div>}
+      {importCheck.conflicts.length > 0 && <div className="alert error"><span>Import blocked. These records differ from a previously imported report:<br/>{importCheck.conflicts.slice(0, 6).join('; ')}. Remove the superseded source report first.</span></div>}
+      <p className="muted">The report is added to the existing library. New titles appear in Reconciliation unless they match a catalog name or alias. Affected months must be reconfirmed complete.</p>
+      <button className="button primary" disabled={importCheck.duplicateFile || importCheck.conflicts.length > 0 || importCheck.newRows === 0} onClick={() => {
+        const incoming = pendingImport;
+        update(`Imported ${incoming.name}`, previous => {
+          const checked = checkImport(previous, incoming); if (checked.conflicts.length || checked.duplicateFile) return previous;
+          const pools = { ...previous.monthlyPools };
+          for (const month of new Set(incoming.records.map(r => r.date.slice(0, 7)))) pools[month] = { ...(pools[month] ?? { amountKES: null, controlViews: null, note: '' }), complete: false };
+          return { ...previous, imports: [...previous.imports, incoming], monthlyPools: pools };
+        }); setPendingImport(null); setTab('imports');
+      }}>Import {importCheck.newRows} new rows</button>
+    </div></Dialog>}
+    {removeImport && <Dialog title="Remove consumption report?" onClose={() => setRemoveImport(null)}><div className="form-stack"><p>{removeImport.name}</p><p>Live calculations will update. Saved statements retain their source data. Rows also present in another report remain available.</p><button className="button danger-button" onClick={() => {
+      const report = removeImport;
+      update(`Removed ${report.name}`, previous => {
+        const pools = { ...previous.monthlyPools };
+        for (const month of new Set(report.records.map(r => r.date.slice(0, 7)))) if (pools[month]) pools[month] = { ...pools[month], complete: false };
+        return { ...previous, imports: previous.imports.filter(i => i.id !== report.id), monthlyPools: pools };
+      }); setRemoveImport(null);
+    }}>Remove report</button></div></Dialog>}
+    {pendingBackup && <Dialog title="Restore this workspace backup?" onClose={() => setPendingBackup(null)}><div className="form-stack"><p>This backup contains {pendingBackup.providers.length} providers, {pendingBackup.imports.length} reports, and {pendingBackup.statements.length} saved statements.</p><p>Restoring replaces the current workspace for everyone using it. Download the current backup first if you need to keep both.</p><DownloadButton onClick={() => downloadFile('baze-before-restore.json', JSON.stringify(w, null, 2), 'application/json')}>Download current backup</DownloadButton><button className="button primary" onClick={() => { setWorkspace(pendingBackup); setPendingBackup(null); setProviderId(''); setActiveStatement(null); setNotice('Workspace restored from backup.'); }}>Restore workspace</button></div></Dialog>}
+    {payment && <Dialog title="Record a completed payment" onClose={() => setPayment(null)}><form className="form-stack" onSubmit={e => { e.preventDefault(); recordPayment(); }}><p><strong>{payment.provider}</strong><br/>{payment.startDate} to {payment.endDate}<br/><strong>{money(payment.payoutCents)}</strong></p><label>Bank / M-Pesa transaction reference<input autoFocus required value={paymentReference} onChange={e => setPaymentReference(e.target.value)}/></label><p className="muted">This records a payment you have made. It does not transfer funds. Consumption rows already included in a paid statement cannot be paid again.</p><button className="button primary">Confirm payment record</button></form></Dialog>}
+    {activeStatement && <Dialog title={`${activeStatement.provider} · ${activeStatement.id}`} onClose={() => setActiveStatement(null)}><div className="form-stack"><p>{activeStatement.startDate} to {activeStatement.endDate}<br/>Reviewed {new Date(activeStatement.createdAt).toLocaleString('en-KE')}</p><div className="statement-total"><span>Provider payout</span><strong>{money(activeStatement.payoutCents)}</strong></div><p className="muted">{activeStatement.rows.length} titles · {activeStatement.rows.reduce((n, r) => n + r.qualifiedViews, 0)} qualified views · {money(activeStatement.grossCents)} gross</p><small className="digest">Input SHA-256: {activeStatement.inputDigest}</small><div className="heading-actions"><DownloadButton onClick={() => downloadFile(`${activeStatement.id}.csv`, titleReportCsv(activeStatement.rows, activeStatement.startDate, activeStatement.endDate))}>CSV</DownloadButton><DownloadButton onClick={() => void statementPdf(activeStatement).catch(e => setError(e.message))}>PDF</DownloadButton><DownloadButton onClick={() => downloadFile(`${activeStatement.id}-inputs.json`, JSON.stringify(activeStatement, null, 2), 'application/json')}>Full inputs</DownloadButton></div></div></Dialog>}
+  </div>;
+}
