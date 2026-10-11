@@ -132,7 +132,7 @@ export default function SettlementApp() {
   const selectedGross = total(selectedRows, 'grossCents');
   const selectedPayout = total(selectedRows.filter(r => r.providerId), 'payoutCents');
   const unassignedGross = total(result.unassigned, 'grossCents');
-  const monthKeys = [...new Set([...availableHistoryMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort();
+  const monthKeys = [...new Set([...availableHistoryMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort((a, b) => b.localeCompare(a));
   const invalidRange = !!(startDate && endDate && startDate > endDate);
   const statementInputError = [
     result.months.some(m => m.poolCents === null) ? 'Enter the actual monthly revenue before saving a reviewed statement.' : '',
