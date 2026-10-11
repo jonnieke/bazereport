@@ -42,7 +42,7 @@ test('duration summaries use recorded Summary amounts and cut over to uploads on
   const w=onboardOnfon(fixture(),'2026-10-11T00:00:00Z').workspace;
   const history={providers:[{id:'example-owner',name:'Example owner'}],sections:[],summaryRows:['2026-06','2026-07','2026-08'].map((month,i)=>({id:month,month,title:'Example title',providerId:'example-owner',grossCents:10000,ownerCents:6000,companyCents:4000,ownContent:false,poolCents:10000,dateNote:'',source:'Synthetic Summary'}))};
   const historical=buildRevenueSummary(w,history,'2026-06-01','2026-08-31','example-owner');
-  assert.equal(historical.rows[0].totalCents,18000);assert.equal(historical.months.length,3);
+  assert.equal(historical.rows[0].companyShareCents,12000);assert.equal(historical.rows[0].totalCents,18000);assert.equal(historical.months.length,3);
   const mixed=buildRevenueSummary(w,history,'2026-08-01','2026-09-30','example-owner');
   assert.equal(mixed.rows[0].totalCents,10000);assert.deepEqual(mixed.months.map(r=>r.month),['2026-08','2026-09']);
   history.summaryConflicts=[{month:'2026-08',title:'Example title',providerIds:['example-owner'],sources:[]}];

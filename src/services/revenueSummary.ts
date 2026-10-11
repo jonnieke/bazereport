@@ -18,7 +18,9 @@ export function buildRevenueSummary(w: SettlementWorkspace, history: WorkbookHis
     const k=`${id}/${month}`;
     const a=monthly.get(k)??{providerId:id,provider:names.get(id)??id,month,grossCents:0,contentCents:0,companyShareCents:0,totalCents:0,source,issues:[]};
     a.grossCents=plus(a.grossCents,gross);a.contentCents=plus(a.contentCents,content);a.companyShareCents=plus(a.companyShareCents,share);
-    a.totalCents=plus(a.contentCents,a.companyShareCents);a.issues=[...new Set([...a.issues,...issues])];monthly.set(k,a);
+    // A provider's total is their payable content earnings. The Onfon row combines
+    // all retained company share with earnings from content it owns.
+    a.totalCents=id===companyId?plus(a.contentCents,a.companyShareCents):a.contentCents;a.issues=[...new Set([...a.issues,...issues])];monthly.set(k,a);
   }
   const sourceRows=(history.summaryRows??[]).filter(r=>period.history&&r.month<='2026-08'&&included(r.month));
   for(const r of sourceRows) {
@@ -27,7 +29,7 @@ export function buildRevenueSummary(w: SettlementWorkspace, history: WorkbookHis
     if(r.ownContent) add(companyId,r.month,r.grossCents,r.grossCents,0,'Workbook Summary actuals',issues);
     else {
       add(companyId,r.month,0,0,r.companyCents,'Workbook Summary actuals',issues);
-      if(r.providerId) add(r.providerId,r.month,r.grossCents,r.ownerCents,0,'Workbook Summary actuals',issues);
+      if(r.providerId) add(r.providerId,r.month,r.grossCents,r.ownerCents,r.companyCents,'Workbook Summary actuals',issues);
     }
   }
   for(const c of history.summaryConflicts??[]) if(period.history&&c.month<='2026-08'&&included(c.month)) {
@@ -47,7 +49,7 @@ export function buildRevenueSummary(w: SettlementWorkspace, history: WorkbookHis
       const issues=m.grossCents===null?['Revenue pending']:[];
       if(m.providerId===companyId) add(companyId,month,m.grossCents,m.payoutCents,m.grossCents===null||m.payoutCents===null?null:m.grossCents-m.payoutCents,'Uploaded qualified views',issues);
       else {
-        if(m.providerId)add(m.providerId,month,m.grossCents,m.payoutCents,0,'Uploaded qualified views',issues);
+        if(m.providerId)add(m.providerId,month,m.grossCents,m.payoutCents,m.grossCents===null||m.payoutCents===null?null:m.grossCents-m.payoutCents,'Uploaded qualified views',issues);
         add(companyId,month,0,0,m.grossCents===null||m.payoutCents===null?null:m.grossCents-m.payoutCents,'Uploaded qualified views',!m.providerId?['Unassigned content needs an owner']:issues);
       }
       }
