@@ -34,7 +34,7 @@ const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'revenues', label: 'Monthly revenues', icon: CircleDollarSign },
   { id: 'close', label: 'Monthly close', icon: ClipboardCheck },
   { id: 'imports', label: 'Uploaded reports', icon: FolderOpen },
-  { id: 'statements', label: 'Saved statements', icon: FileCheck2 },
+  { id: 'statements', label: 'Payments & statements', icon: FileCheck2 },
 ];
 const labels: Record<Tab, string> = {
   summaries: 'Provider revenue summaries',
@@ -149,6 +149,9 @@ export default function SettlementApp() {
   ].filter(Boolean).join(' ');
   const selectedMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && startDate.endsWith('-01') &&
     endDate === new Date(Date.UTC(Number(startDate.slice(0, 4)), Number(startDate.slice(5, 7)), 0)).toISOString().slice(0, 10) ? startDate.slice(0, 7) : 'custom';
+  const paidStatements = w.statements.filter(s => s.status === 'paid');
+  const pendingStatements = w.statements.filter(s => s.status !== 'paid');
+  const pendingPayoutCents = total(pendingStatements, 'payoutCents');
 
   function selectReportingMonth(month: string) {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
@@ -348,7 +351,8 @@ export default function SettlementApp() {
           </Panel>
           <Panel title="Change history" eyebrow="RECENT WORKSPACE CHANGES">{w.events.length ? <div className="event-list">{w.events.slice((historyPage - 1) * 15, historyPage * 15).map(e => <div key={e.id}><CheckCircle2 size={16}/><span>{e.message}<small>{new Date(e.at).toLocaleString('en-KE')}</small></span></div>)}<div className="pagination"><button disabled={historyPage === 1} onClick={() => setHistoryPage(p => p - 1)}>Previous</button><span>Page {historyPage}</span><button disabled={historyPage * 15 >= w.events.length} onClick={() => setHistoryPage(p => p + 1)}>Next</button></div></div> : <Empty>Your changes will appear here. The four supplied reports and workbook catalog are loaded as the starting workspace.</Empty>}</Panel>
         </>}
-        {tab === 'statements' && <Panel title="Saved provider statements" eyebrow="FROZEN INPUTS & PAYMENT REFERENCES">
+        {tab === 'statements' && <Panel title="Saved provider statements" eyebrow="FINANCE PAYMENT REGISTER">
+          <div className="metric-grid"><div className="metric"><span>Paid statements</span><strong>{paidStatements.length}</strong><small>Payment reference recorded</small></div><div className="metric"><span>Awaiting payment</span><strong>{pendingStatements.length}</strong><small>Reviewed statements still open</small></div><div className="metric accent"><span>Open payout balance</span><strong>{money(pendingPayoutCents)}</strong><small>Provider payouts awaiting payment</small></div></div>
           <p className="panel-description">Statements keep the source reports, title mappings, monthly revenues, and shares used at review. Later edits do not rewrite them. A statement whose inputs changed must be re-reviewed before payment is recorded.</p><p className="panel-description">The saved list shows every provider statement. The reporting filters above are for the reports page and do not filter this list. Use <strong>Re-review statement</strong> to open the matching report, then save the fresh review before recording payment.</p>
           {w.statements.length ? <div className="table-scroll"><table><thead><tr><th>Statement / provider</th><th>Period</th><th className="numeric">Payout</th><th>Status</th><th>Actions</th></tr></thead><tbody>{w.statements.map(s => {const stale=s.status==='reviewed'&&statementIsStale(s,w);return <tr key={s.id}><td><strong>{s.provider}</strong><small>{s.id}</small></td><td>{s.startDate}<small>to {s.endDate}</small></td><td className="numeric payout">{money(s.payoutCents)}</td><td><span className={`badge ${s.status === 'paid' ? 'green' : 'amber'}`}>{s.status === 'paid' ? 'Payment recorded' : stale?'Re-review required':'Reviewed'}</span><small>{stale?'Inputs changed after review':s.paymentReference}</small></td><td><div className="row-actions"><button className="text-button" onClick={() => setActiveStatement(s)}>Open</button><button className="text-button" onClick={() => void statementPdf(s).catch(e => setError(e.message))}>PDF</button>{s.status !== 'paid' && <button className="text-button" onClick={() => { if (stale) { setStartDate(s.startDate); setEndDate(s.endDate); setProviderId(s.providerId); setReportSource('auto'); setQuery(''); setTab('reports'); } else { setPayment(s); setPaymentReference(''); } }}>{stale?'Re-review statement':'Record payment'}</button>}</div></td></tr>})}</tbody></table></div> : <Empty>No statements saved yet. Select a provider in Provider reports, review the period, and save its statement.</Empty>}
         </Panel>}
