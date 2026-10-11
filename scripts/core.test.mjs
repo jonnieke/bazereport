@@ -6,6 +6,38 @@ import { parseCsvContent } from '../src/services/csvParser.ts';
 import { deleteProviderAccount, restoreProviderAccount } from '../src/services/providerLifecycle.ts';
 import { buildPerformance } from '../src/services/performanceAnalytics.ts';
 import { validateWorkspace } from '../src/services/settlementValidation.ts';
+import { reportingPeriod } from '../src/services/reportingPeriod.ts';
+import { workbookRevenueMonths } from '../src/services/workbookHistory.ts';
+
+test('historical monthly revenue counts repeated global pools once and flags disagreement',()=>{
+  const history={sections:[
+    {month:'2026-06',originalDate:'2026-06-01',providerId:'a',poolCents:10000},
+    {month:'2026-06',originalDate:'2026-06-01',providerId:'b',poolCents:10000},
+    {month:'2026-07',originalDate:'2026-07-01',providerId:'a',poolCents:20000},
+    {month:'2026-07',originalDate:'2026-07-01',providerId:'b',poolCents:30000},
+  ]};
+  assert.deepEqual(workbookRevenueMonths(history,{startDate:'2026-06-01',endDate:'2026-07-31',providerId:'a',dateMode:'interpreted'}),[
+    {month:'2026-06',poolCents:10000,conflict:false},
+    {month:'2026-07',poolCents:null,conflict:true},
+  ]);
+});
+
+test('actuals cutover keeps historical CSVs out of the new-workflow allocation',()=>{
+  const june=reportingPeriod('2026-06-01','2026-06-30');
+  assert.equal(june.history,true); assert.equal(june.uploads,false);
+  assert.equal(reportingPeriod('2026-08-31','2026-08-31').uploads,false);
+  const september=reportingPeriod('2026-09-01','2026-09-30');
+  assert.equal(september.history,false); assert.equal(september.uploads,true);
+  const mixed=reportingPeriod('2021-07-01','2026-09-30');
+  assert.equal(mixed.historyEnd,'2026-08-31');
+  const result=calculateSettlement(fixture(),{...period,startDate:mixed.uploadsStart});
+  assert.deepEqual(result.months.map(m=>m.month),['2026-09']);
+  assert.equal(result.qualifiedViews,3);
+  const unknown=fixture(); unknown.monthlyPools={};
+  assert.equal(calculateSettlement(unknown,{...period,startDate:mixed.uploadsStart}).rows[0].payoutCents,null);
+  assert.equal(reportingPeriod('2026-09-30','2026-06-01').history,false);
+  assert.equal(reportingPeriod('','').uploadsStart,'2026-09-01');
+});
 
 // Fictional fixtures: no provider records, source titles or actual revenues.
 function fixture() {

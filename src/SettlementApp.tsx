@@ -9,6 +9,7 @@ import { findPaidOverlap, calculateSettlement, catalogWithDiscoveredTitles, chec
 import { parseCsvContent } from './services/csvParser';
 import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
 import { validateWorkspace } from './services/settlementValidation';
+import { reportingPeriod, UPLOAD_WORKFLOW_START } from './services/reportingPeriod';
 import { canonicalJson } from './services/canonicalJson';
 import { supabase, workspaceId } from './services/cloudClient';
 import { downloadFile, statementPdf, titleReportCsv } from './services/settlementExports';
@@ -22,7 +23,7 @@ const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
   { id: 'reports', label: 'Provider reports', icon: FileText },
-  { id: 'history', label: 'Workbook history', icon: FileText },
+  { id: 'history', label: 'Workbook actuals', icon: FileText },
   { id: 'reconcile', label: 'Reconciliation', icon: Link2 },
   { id: 'catalog', label: 'Providers & titles', icon: Users },
   { id: 'revenues', label: 'Monthly revenues', icon: CircleDollarSign },
@@ -31,7 +32,7 @@ const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
 ];
 const labels: Record<Tab, string> = {
   analytics: 'Provider & title performance analytics',
-  history: 'Historical provider reconciliation',
+  history: 'Recorded provider actuals',
   overview: 'Your provider payment workspace', reports: 'Provider performance & earnings',
   reconcile: 'Reconcile title ownership', catalog: 'Manage providers & titles',
   revenues: 'Enter actual monthly revenue', imports: 'Upload & manage consumption reports',
@@ -44,8 +45,9 @@ const cloneSeed = () => structuredClone(seed) as SettlementWorkspace;
 export default function SettlementApp() {
   const [workspace, setWorkspace] = useState<SettlementWorkspace | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
-  const [startDate, setStartDate] = useState('2026-08-01');
-  const [endDate, setEndDate] = useState('2026-08-31');
+  const [startDate, setStartDate] = useState('2026-09-01');
+  const [endDate, setEndDate] = useState('2026-09-30');
+  const [reportSource, setReportSource] = useState<'auto' | 'uploads'>('auto');
   const [providerId, setProviderId] = useState('');
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
@@ -111,14 +113,19 @@ export default function SettlementApp() {
   }, [saving, saveFailed]);
 
   const allResult = useMemo(() => workspace ? calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' }) : null, [workspace]);
-  const result = useMemo(() => workspace ? calculateSettlement(workspace, { startDate, endDate, providerId, query: '' }) : null, [workspace, startDate, endDate, providerId]);
+  const period = reportingPeriod(startDate, endDate);
+  const sourceAware = ['overview', 'reports', 'analytics', 'revenues'].includes(tab) && reportSource === 'auto';
+  const showHistory = tab === 'history' || (sourceAware && period.history);
+  const showUploads = tab !== 'history' && (!sourceAware || period.uploads);
+  const uploadStart = sourceAware ? period.uploadsStart : startDate;
+  const result = useMemo(() => workspace ? calculateSettlement(workspace, { startDate: uploadStart, endDate, providerId, query: '' }) : null, [workspace, uploadStart, endDate, providerId]);
   if (__BAZE_CLOUD__ && storageBlocked && !workspace) return <div className="loading-screen"><h1>Workspace access unavailable</h1><p role="alert">{error}</p><p>Your account must be added to this workspace before data can be loaded.</p><button className="button secondary" onClick={()=>window.location.reload()}>Retry</button></div>;
   if (!workspace || !result || !allResult) return <div className="loading-screen"><span className="brand-mark">b.</span><h1>Opening your reconciliation workspace…</h1></div>;
 
   const w = workspace;
   const catalog = allResult.catalog;
   const sortedProviders = w.providers.filter(p=>!p.deletedAt).sort((a, b) => a.name.localeCompare(b.name));
-  const reportProviders = tab === 'history' ? [...w.providers].sort((a,b)=>a.name.localeCompare(b.name)) : sortedProviders;
+  const reportProviders = showHistory ? [...w.providers].sort((a,b)=>a.name.localeCompare(b.name)) : sortedProviders;
   const selectedRows = result.visibleRows;
   const displayedRows = selectedRows.filter(r => `${r.title} ${r.provider}`.toLowerCase().includes(query.toLowerCase()));
   const selectedProvider = w.providers.find(p => p.id === providerId && !p.deletedAt);
@@ -141,7 +148,8 @@ export default function SettlementApp() {
     lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
     setStartDate(`${month}-01`);
     setEndDate(lastDay.toISOString().slice(0, 10));
-    if (['overview','reports','history'].includes(tab) && (historyMonths as string[]).includes(month) && !w.imports.some(i=>i.records.some(r=>r.date.startsWith(month)))) setTab('history');
+    setReportSource('auto');
+    if (tab === 'history' && month >= '2026-09') setTab('reports');
   }
 
   function update(message: string, transform: (previous: SettlementWorkspace) => SettlementWorkspace) {
@@ -201,6 +209,7 @@ export default function SettlementApp() {
       const monthly = result!.months;
       if (statementInputError) throw new Error(statementInputError);
       if (selectedRows.some(r => r.payoutCents === null)) throw new Error('Resolve unavailable provider payouts before saving a reviewed statement.');
+      if (!startDate || startDate < UPLOAD_WORKFLOW_START) throw new Error('Select a September 2026 or later period to review a new workflow statement. Workbook actuals are exported separately.');
       const inputs = structuredClone({ reports: w.imports, providers: w.providers, titles: catalog, monthlyPools: w.monthlyPools });
       const serializedInputs = canonicalJson({ startDate, endDate, providerId, inputs });
       const inputDigest = await sha256(new TextEncoder().encode(serializedInputs));
@@ -233,19 +242,19 @@ export default function SettlementApp() {
     return { p, rows, views: rows.reduce((n, r) => n + r.qualifiedViews, 0), gross: total(rows, 'grossCents'), payout: total(rows, 'payoutCents') };
   }).filter(p => p.rows.length).sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0));
   function exportRegister() {
-    downloadFile(`baze-provider-register-${startDate || 'all'}-${endDate || 'all'}.csv`, csvText([
+    downloadFile(`baze-provider-register-${uploadStart || 'all'}-${endDate || 'all'}.csv`, csvText([
       ['Period start', 'Period end', 'Provider', 'Qualified views', 'Gross KES', 'Provider payout KES', 'Status'],
-      ...providerSummaries.map(({ p, views, gross, payout }) => [startDate, endDate, p.name, views, gross === null ? null : gross / 100, payout === null ? null : payout / 100, payout === null ? 'Pending revenue' : 'Calculated; payment not recorded']),
+      ...providerSummaries.map(({ p, views, gross, payout }) => [uploadStart, endDate, p.name, views, gross === null ? null : gross / 100, payout === null ? null : payout / 100, payout === null ? 'Pending revenue' : 'Calculated; payment not recorded']),
     ]));
   }
-  const exportCurrent = () => downloadFile(`baze-${selectedProvider?.name ?? (providerId === 'unassigned' ? 'unassigned' : 'all-providers')}-${startDate}-${endDate}.csv`, titleReportCsv(selectedRows, startDate, endDate));
+  const exportCurrent = () => downloadFile(`baze-${selectedProvider?.name ?? (providerId === 'unassigned' ? 'unassigned' : 'all-providers')}-${uploadStart}-${endDate}.csv`, titleReportCsv(selectedRows, uploadStart, endDate));
 
   return <div className="workspace-shell">
     <aside className="sidebar">
-      <a href="#" className="brand" onClick={e => { e.preventDefault(); setTab('overview'); }}><span className="brand-mark">b.</span><span>baze<span className="brand-caption">PROVIDER WORKSPACE</span></span></a>
+      <a href="#" className="brand" onClick={e => { e.preventDefault(); setTab('overview'); setReportSource('auto'); }}><span className="brand-mark">b.</span><span>baze<span className="brand-caption">PROVIDER WORKSPACE</span></span></a>
       <div className="sidebar-section">RECONCILIATION</div>
-      <nav aria-label="Workspace navigation">{tabs.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => { setTab(id); setQuery(''); }} className={tab === id ? 'nav-item active' : 'nav-item'} aria-current={tab === id ? 'page' : undefined}><Icon size={18}/><span>{label}</span>{id === 'reconcile' && result.unassigned.length > 0 && <span className="nav-count">{result.unassigned.length}</span>}</button>)}</nav>
-      <div className="sidebar-bottom"><ShieldCheck size={20}/><strong>Source-backed calculations</strong><p>Revenue allocated from uploaded qualified views. Every saved statement keeps its inputs.</p><span className="local-pill">{__BAZE_CLOUD__ ? 'Shared cloud workspace' : 'Browser-local workspace'}</span></div>
+      <nav aria-label="Workspace navigation">{tabs.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => { setTab(id); setReportSource('auto'); setQuery(''); }} className={tab === id ? 'nav-item active' : 'nav-item'} aria-current={tab === id ? 'page' : undefined}><Icon size={18}/><span>{label}</span>{id === 'reconcile' && result.unassigned.length > 0 && <span className="nav-count">{result.unassigned.length}</span>}</button>)}</nav>
+      <div className="sidebar-bottom"><ShieldCheck size={20}/><strong>Source-backed calculations</strong><p>Workbook actuals through August 2026. Uploaded qualified views from September. Every saved statement keeps its inputs.</p><span className="local-pill">{__BAZE_CLOUD__ ? 'Shared cloud workspace' : 'Browser-local workspace'}</span></div>
     </aside>
     <div className="workspace-main">
       <header className="topbar"><div className="breadcrumb">Baze Analytics <span>/</span> Content provider operations</div><div className="topbar-status"><span className={`status-dot ${saving || saveFailed ? 'pending' : ''}`}/>{saveFailed ? 'Not saved — download backup' : saving ? 'Saving changes…' : __BAZE_CLOUD__ ? 'Saved to cloud' : 'Saved on this browser'}</div></header>
@@ -261,17 +270,18 @@ export default function SettlementApp() {
         {notice && <div className="alert success" role="status"><CheckCircle2 size={18}/><span>{notice}</span><button className="text-button" onClick={() => setNotice('')}>Dismiss</button></div>}
         <section className="report-filters" aria-label="Reporting period">
           <label>Reporting month<input type="month" list="available-report-months" value={selectedMonth === 'custom' ? '' : selectedMonth} onInput={e => selectReportingMonth(e.currentTarget.value)} onChange={e => selectReportingMonth(e.currentTarget.value)}/><datalist id="available-report-months">{monthKeys.map(m => <option key={m} value={m}/>)}</datalist>{selectedMonth === 'custom' && <small>Custom date range</small>}</label>
-          <label>From<input type="date" value={startDate} onInput={e => setStartDate(e.currentTarget.value)} onChange={e => setStartDate(e.target.value)}/></label>
-          <label>To<input type="date" value={endDate} onInput={e => setEndDate(e.currentTarget.value)} onChange={e => setEndDate(e.target.value)}/></label>
+          <label>From<input type="date" value={startDate} onInput={e => { setStartDate(e.currentTarget.value); setReportSource('auto'); }} onChange={e => { setStartDate(e.target.value); setReportSource('auto'); }}/></label>
+          <label>To<input type="date" value={endDate} onInput={e => { setEndDate(e.currentTarget.value); setReportSource('auto'); }} onChange={e => { setEndDate(e.target.value); setReportSource('auto'); }}/></label>
           <label className="provider-filter">Content provider<select value={providerId} onChange={e => setProviderId(e.target.value)}><option value="">All providers</option><option value="unassigned">Unassigned titles</option>{reportProviders.map(p => <option key={p.id} value={p.id}>{p.name}{p.deletedAt ? ' (deleted account)' : ''}</option>)}</select></label>
-          <button className="text-button" onClick={() => { const dates = tab==='history' ? historyMonths.flatMap(m=>{const d=new Date(`${m}-01T00:00:00Z`);d.setUTCMonth(d.getUTCMonth()+1,0);return [`${m}-01`,d.toISOString().slice(0,10)];}).sort() : allResult.records.map(r => r.date).sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); }}>All dates</button>
-          {['overview','reports','history'].includes(tab) && <label>Report source<select aria-label="Report source" value={tab === 'history' ? 'history' : 'uploads'} onChange={e=>setTab(e.target.value === 'history' ? 'history' : 'reports')}><option value="uploads">Consumption uploads</option><option value="history">Historical workbook</option></select></label>}
+          <button className="text-button" onClick={() => { const dates = [...availableHistoryMonths.map(m=>`${m}-01`), ...allResult.records.map(r=>r.date)].sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); setReportSource('auto'); if(tab==='history')setTab('reports'); }}>All dates</button>
+          {['overview','reports','analytics'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
         </section>
-        {tab === 'history' && !invalidRange && <Suspense fallback={<Empty>Loading historical workbook…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
-        {tab === 'analytics' && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={startDate} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
-        {['overview','reports'].includes(tab) && !selectedRows.length && availableHistoryMonths.some(m=>(!startDate||`${m}-31`>=startDate)&&(!endDate||`${m}-01`<=endDate)) && <div className="alert warning" role="status"><span>This period has historical workbook records. Open Workbook history to view recorded provider figures.</span><button className="text-button" onClick={()=>setTab('history')}>Open workbook history</button></div>}
+        {showHistory && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId}/></Suspense>}
+        {sourceAware && period.history && period.uploads && <div className="alert warning" role="status">This range spans two workflows. Workbook actuals above end in August 2026; uploaded-report figures below begin in September 2026. They are shown separately to avoid counting August twice. Months awaiting revenue keep their earnings pending.</div>}
+        {reportSource==='uploads' && ['overview','reports','analytics'].includes(tab) && <div className="alert warning" role="status">CSV audit view: pre-September calculations are for comparison only. Recorded workbook actuals remain the authoritative figures through August 2026.</div>}
+        {tab === 'analytics' && showUploads && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={uploadStart} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
         {invalidRange && <div className="alert error" role="alert">The start date must be on or before the end date.</div>}
-        {['overview', 'reports', 'reconcile'].includes(tab) && <>
+        {showUploads && ['overview', 'reports', 'reconcile'].includes(tab) && <>
           <div className="metric-grid">
             <div className="metric"><span>Qualified views</span><strong>{selectedRows.reduce((n, r) => n + r.qualifiedViews, 0).toLocaleString()}</strong><small>{selectedRows.reduce((n, r) => n + r.totalViews, 0).toLocaleString()} total views in selection</small></div>
             <div className="metric"><span>Gross allocation</span><strong>{money(selectedGross)}</strong><small>{result.months.length} monthly revenue pools in range</small></div>
@@ -280,16 +290,17 @@ export default function SettlementApp() {
           </div>
           {result.missingMonths.length > 0 && <div className="alert warning"><AlertTriangle size={18}/><span>Revenue is missing for {result.missingMonths.join(', ')}. Payouts containing those months remain pending.</span><button className="text-button" onClick={() => setTab('revenues')}>Add revenue</button></div>}
         </>}
-        {tab === 'overview' && <>
+        {tab === 'overview' && showUploads && <>
           <div className="overview-split"><section className="intro-card"><span className="badge green">MONTHLY PAYMENT WORKFLOW</span><h2>A clear path from views<br/>to provider earnings.</h2><p>Upload all report categories, reconcile title ownership, and enter the month's actual revenue. Then review and save a provider statement.</p><button className="button primary" onClick={() => setTab('reports')}>Open provider reports<ArrowRight size={16}/></button></section><div className="workflow-steps"><StepLink number="01" title="Import consumption reports" text={`${w.imports.length} reports · ${allResult.records.length} unique rows`} onClick={() => setTab('imports')}/><StepLink number="02" title="Reconcile your catalog" text={`${result.unassigned.length} active titles need a provider`} onClick={() => setTab('reconcile')}/><StepLink number="03" title="Review revenue & statements" text="Monthly pools, shares, and frozen payment records" onClick={() => setTab('revenues')}/></div></div>
           <Panel title="Provider earnings in this period" eyebrow="PAYMENT OVERVIEW" action={<DownloadButton onClick={exportRegister} disabled={invalidRange}>Export register</DownloadButton>}>
             {providerSummaries.length ? <div className="table-scroll"><table><thead><tr><th>Content provider</th><th className="numeric">Active titles</th><th className="numeric">Qualified views</th><th className="numeric">Gross allocation</th><th className="numeric">Provider payout</th><th/></tr></thead><tbody>{providerSummaries.map(({ p, rows, views, gross, payout }) => <tr key={p.id}><td><strong>{p.name}</strong><small>{p.sharePct}% default agreement</small></td><td className="numeric">{rows.length}</td><td className="numeric">{views.toLocaleString()}</td><td className="numeric">{money(gross)}</td><td className="numeric payout">{money(payout)}</td><td><button className="text-button" onClick={() => { setProviderId(p.id); setTab('reports'); }}>View report<ArrowRight size={14}/></button></td></tr>)}</tbody></table></div> : <Empty>No assigned titles have consumption in this period.</Empty>}
           </Panel>
           <Panel title="Monthly allocation controls" eyebrow="RECONCILIATION"><div className="table-scroll"><table><thead><tr><th>Month</th><th>Uploaded qualified views</th><th>Workbook control</th><th>Revenue pool</th><th>Report completeness</th></tr></thead><tbody>{result.months.map(m => <tr key={m.month}><td>{m.month}</td><td>{m.qualifiedViews}</td><td>{m.controlViews ?? 'Not entered'}{m.controlViews !== null && m.controlViews !== m.qualifiedViews && <small className="warning-text">Difference: {m.qualifiedViews - m.controlViews}</small>}</td><td>{money(m.poolCents)}</td><td><span className={`badge ${m.complete ? 'green' : 'amber'}`}>{m.complete ? 'Confirmed complete' : 'Needs confirmation'}</span></td></tr>)}</tbody></table></div><p className="panel-description">Each monthly pool is divided by all uploaded qualified views, including unassigned titles. Filters never redistribute the full pool to a single provider.</p></Panel>
         </>}
-        {tab === 'reports' && <Panel title={selectedProvider ? `${selectedProvider.name} statement` : 'Title performance & revenue'} eyebrow={`${startDate || 'First date'} to ${endDate || 'Latest date'}`} action={<div className="heading-actions"><DownloadButton onClick={exportCurrent} disabled={invalidRange}>Export CSV</DownloadButton><button className="button primary" disabled={!selectedProvider || !selectedRows.length || invalidRange || busy || !!statementInputError || selectedRows.some(r => r.payoutCents === null)} onClick={() => void saveStatement()}><FileCheck2 size={16}/>Save reviewed statement</button></div>}>
+        {tab === 'reports' && showUploads && <Panel title={selectedProvider ? `${selectedProvider.name} statement` : 'Title performance & revenue'} eyebrow={`${uploadStart || 'First date'} to ${endDate || 'Latest date'}`} action={<div className="heading-actions"><DownloadButton onClick={exportCurrent} disabled={invalidRange}>Export CSV</DownloadButton><button className="button primary" disabled={(!startDate || startDate < UPLOAD_WORKFLOW_START) || !selectedProvider || !selectedRows.length || invalidRange || busy || !!statementInputError || selectedRows.some(r => r.payoutCents === null)} onClick={() => void saveStatement()}><FileCheck2 size={16}/>Save reviewed statement</button></div>}>
           <div className="table-toolbar"><label className="search-field"><Search size={16}/><input placeholder="Find a title…" aria-label="Search report titles" value={query} onChange={e => setQuery(e.target.value)}/></label><span className="muted">{selectedRows.length} titles · Exports include all titles for the selected provider and dates</span></div>
           {!selectedProvider && <p className="panel-description">Select a content provider to save a statement with frozen source inputs. CSV exports can also include all providers or unassigned titles.</p>}
+          {sourceAware && period.history && period.uploads && <p className="panel-description">Select a period starting in September 2026 or later to save a new workflow statement. Export the historical actuals separately above.</p>}
           {selectedProvider && statementInputError && <p className="panel-description" role="status">{statementInputError}</p>}
           <TitleTable rows={displayedRows} providers={sortedProviders} catalog={catalog}/>
         </Panel>}
@@ -298,7 +309,7 @@ export default function SettlementApp() {
           <TitleTable rows={result.unassigned} onProvider={assignTitle} onAlias={matchAlias} providers={sortedProviders} catalog={catalog}/>
         </Panel>}
         {tab === 'catalog' && <CatalogManager titles={catalog} providers={w.providers} onSaveTitle={saveTitle} onSaveProvider={saveProvider} onDeleteProvider={deleteProvider} onRestoreProvider={restoreProvider}/>}
-        {tab === 'revenues' && <RevenueManager months={allResult.months} pools={w.monthlyPools} onSave={savePool}/>}
+        {tab === 'revenues' && <><p className="panel-description">Historical revenues through August 2026 are already recorded in Workbook actuals. Enter new workflow revenues from September 2026 onward here. Blank revenue remains pending until the actual amount is provided.</p><RevenueManager months={allResult.months.filter(m=>m.month >= '2026-09')} pools={Object.fromEntries(Object.entries(w.monthlyPools).filter(([m])=>m >= '2026-09'))} onSave={savePool}/></>}
         {tab === 'imports' && <>
           <Panel title="Consumption report library" eyebrow="SOURCE DATA" action={<button className="button primary" onClick={() => inputRef.current?.click()} disabled={busy}><Plus size={16}/>Upload CSV</button>}>
             <p className="panel-description">Upload each category report for the month. Identical rows are counted once across overlapping reports. Conflicting revisions require removal of the superseded report before import. Removing a report does not alter saved statements.</p>

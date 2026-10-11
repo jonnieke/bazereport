@@ -2,6 +2,20 @@ export interface HistoryRow { title: string; views: number | null; grossCents: n
 export interface HistorySection { id: string; month: string; originalDate: string; dateNote: string; providerId: string; provider: string; source: string; controlViews: number | null; poolCents: number | null; rows: HistoryRow[]; workbookTotal: {source:string;views:number|null;grossCents:number|null;payoutCents:number|null} | null; duplicateSources: string[] }
 export interface WorkbookHistory { sourceName: string; sha256: string; months: string[]; providers: {id:string;name:string}[]; sections: HistorySection[]; skippedSections: string[] }
 export interface HistorySelection { startDate: string; endDate: string; providerId: string; dateMode: 'interpreted' | 'stored' }
+// A global monthly pool is repeated on provider sections: never add those copies.
+export function workbookRevenueMonths(history: WorkbookHistory, selection: HistorySelection) {
+  const months = new Map<string, Set<number | null>>();
+  for (const section of history.sections) {
+    const month = selection.dateMode === 'stored' ? section.originalDate.slice(0, 7) : section.month;
+    if ((selection.startDate && lastDay(month) < selection.startDate) || (selection.endDate && `${month}-01` > selection.endDate)) continue;
+    const values = months.get(month) ?? new Set<number | null>();
+    values.add(section.poolCents);
+    months.set(month, values);
+  }
+  return [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, values]) => ({
+    month, poolCents: values.size === 1 ? [...values][0] : null, conflict: values.size > 1,
+  }));
+}
 const lastDay = (month:string) => {const date=new Date(`${month}-01T00:00:00Z`);date.setUTCMonth(date.getUTCMonth()+1,0);return date.toISOString().slice(0,10);};
 export function selectWorkbookHistory(history: WorkbookHistory, selection: HistorySelection, choices: Record<string,string> = {}) {
   const groups = new Map<string,HistorySection[]>();
