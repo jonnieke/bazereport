@@ -44,7 +44,6 @@ alter table public.baze_workbook_history enable row level security;
 alter table baze_private.workspace_revisions enable row level security;
 revoke all on public.baze_workspaces, public.baze_workspace_members, public.baze_workbook_history from anon, authenticated;
 grant select on public.baze_workspaces, public.baze_workspace_members, public.baze_workbook_history to authenticated;
-grant update(payload) on public.baze_workspaces to authenticated;
 create policy own_membership on public.baze_workspace_members for select to authenticated using (user_id = (select auth.uid()));
 create policy workspace_read on public.baze_workspaces for select to authenticated using (
   exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()))
@@ -93,6 +92,12 @@ begin
       if next_statement is null then raise exception 'Saved statements cannot be removed'; end if;
       if previous_statement->>'status' = 'paid' and next_statement <> previous_statement then raise exception 'Paid statements are immutable'; end if;
       if (next_statement - array['status','paymentReference','paidAt']) <> (previous_statement - array['status','paymentReference','paidAt']) then raise exception 'Reviewed statement inputs are immutable'; end if;
+      if previous_statement->>'status' = 'reviewed' and next_statement->>'status' = 'paid' and (
+        new.payload->'imports' is distinct from previous_statement->'inputs'->'reports' or
+        new.payload->'providers' is distinct from previous_statement->'inputs'->'providers' or
+        new.payload->'titles' is distinct from previous_statement->'inputs'->'titles' or
+        new.payload->'monthlyPools' is distinct from previous_statement->'inputs'->'monthlyPools'
+      ) then raise exception 'Statement inputs changed after review. Create a new reviewed statement before recording payment'; end if;
       if next_statement->>'status' not in ('reviewed','paid') then raise exception 'Invalid statement status'; end if;
       if next_statement->>'status' = 'paid' and (coalesce(btrim(next_statement->>'paymentReference'),'') = '' or coalesce(next_statement->>'paidAt','') = '') then raise exception 'Payment reference and date required'; end if;
     end loop;
@@ -107,9 +112,13 @@ create trigger capture_workspace_revision before insert or update on public.baze
 
 -- Invoker rights enforce the same RLS and column privileges as the signed-in caller.
 create function public.baze_save_workspace(workspace_id uuid, expected_revision integer, next_payload jsonb)
-returns integer language plpgsql security invoker set search_path = '' as $$
+returns integer language plpgsql security definer set search_path = '' as $$
 declare saved_revision integer;
 begin
+  if auth.uid() is null or not exists (
+    select 1 from public.baze_workspace_members m
+    where m.workspace_id = baze_save_workspace.workspace_id and m.user_id = auth.uid()
+  ) then raise exception 'A signed-in workspace member is required'; end if;
   update public.baze_workspaces set payload = next_payload
     where id = workspace_id and revision = expected_revision returning revision into saved_revision;
   if saved_revision is null then raise exception 'Workspace changed in another session or access was revoked. Back up changes and reload.'; end if;

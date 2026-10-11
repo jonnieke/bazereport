@@ -81,6 +81,9 @@ export function parseCsvContent(csvText: string): VideoRecord[] {
       return isNaN(val) ? fallback : val;
     };
 
+    // These two columns determine money allocation. A blank value must not become
+    // a silent zero, because that would change every title's rate for the month.
+    if (!row[totalViewsIdx]?.trim() || !row[qualifiedIdx]?.trim()) throw new Error(`Row ${i + 1}: Total Views and Qualified Views are required.`);
     const totalViews = Math.max(0, Math.round(parseNum(totalViewsIdx, 0)));
     let qualifiedViews = Math.max(0, Math.round(parseNum(qualifiedIdx, 0)));
     let belowThreshold = Math.max(0, Math.round(parseNum(belowThresholdIdx, 0)));

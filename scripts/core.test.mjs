@@ -5,7 +5,7 @@ import { canonicalJson } from '../src/services/canonicalJson.ts';
 import { parseCsvContent } from '../src/services/csvParser.ts';
 import { deleteProviderAccount, restoreProviderAccount } from '../src/services/providerLifecycle.ts';
 import { buildPerformance } from '../src/services/performanceAnalytics.ts';
-import { validateWorkspace } from '../src/services/settlementValidation.ts';
+import { statementIsStale, validateWorkspace } from '../src/services/settlementValidation.ts';
 import { reportingPeriod } from '../src/services/reportingPeriod.ts';
 import { workbookRevenueMonths } from '../src/services/workbookHistory.ts';
 import { selectWorkbookHistory } from '../src/services/workbookHistory.ts';
@@ -145,6 +145,22 @@ test('global monthly allocation includes unassigned content and is unchanged by 
   const scoped=calculateSettlement(workspace,{...period,providerId:'example-owner'});
   assert.deepEqual(scoped.visibleRows,all.rows.filter(r=>r.providerId==='example-owner'));
   assert.equal(all.rows.find(r=>r.providerId)?.payoutCents,4000);
+});
+test('blank qualified views and positive pools without qualified views cannot silently allocate money',()=>{
+  assert.throws(()=>parseCsvContent('Date,Provider,Content,Total Views,Qualified Views\n2026-09-01,Example distribution,Example Alpha,10,'),/Total Views and Qualified Views are required/);
+  const workspace=fixture();
+  workspace.imports[0].records=workspace.imports[0].records.map(r=>r.date>='2026-09-01'?{...r,qualifiedViews:0,belowThreshold:r.totalViews}:r);
+  const result=calculateSettlement(workspace,period);
+  assert.equal(result.months[0].reconciliationIssue,'positive-pool-without-qualified-views');
+  assert.equal(result.rows.every(r=>r.grossCents===null),true);
+});
+test('reviewed statements become stale when calculation inputs change',()=>{
+  const workspace=fixture(); const selected={...period,providerId:'example-owner'}; const result=calculateSettlement(workspace,selected); const rows=result.visibleRows;
+  const statement={id:'stale-test',createdAt:'2026-10-01T00:00:00Z',providerId:'example-owner',provider:'Example owner',startDate:selected.startDate,endDate:selected.endDate,rows,monthly:result.months,sourceNames:['synthetic.csv'],recordKeys:result.records.filter(r=>r.content==='Example Alpha'&&r.date>='2026-09-01').map(recordKey),inputDigest:'synthetic',inputs:{reports:structuredClone(workspace.imports),providers:structuredClone(workspace.providers),titles:structuredClone(catalogWithDiscoveredTitles(workspace)),monthlyPools:structuredClone(workspace.monthlyPools)},grossCents:rows.reduce((n,r)=>n+(r.grossCents??0),0),payoutCents:rows.reduce((n,r)=>n+(r.payoutCents??0),0),status:'reviewed',paymentReference:'',paidAt:null};
+  workspace.titles=catalogWithDiscoveredTitles(workspace); workspace.statements=[statement]; validateWorkspace(workspace);
+  assert.equal(statementIsStale(statement,workspace),false);
+  workspace.monthlyPools['2026-09'].amountKES=101;
+  assert.equal(statementIsStale(statement,workspace),true);
 });
 test('duplicate reports deduplicate and conflicting source totals require reconciliation',()=>{
   const workspace=fixture();const duplicate=structuredClone(workspace.imports[0]);duplicate.id='duplicate';duplicate.sha256='b'.repeat(64);

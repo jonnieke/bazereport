@@ -1,4 +1,4 @@
-import type { SettlementWorkspace } from '../types/settlement';
+import type { ProviderStatement, SettlementWorkspace } from '../types/settlement';
 import { calculateSettlement, recordKey, titleKey } from './settlementEngine.ts';
 import { canonicalJson } from './canonicalJson.ts';
 import { validateWorkbookReview } from './workbookReviews.ts';
@@ -56,4 +56,10 @@ export function validateWorkspace(value: unknown): asserts value is SettlementWo
   }
   for (const event of w.events) if (!event || typeof event.id!=='string' || typeof event.at!=='string' || typeof event.message!=='string') throw new Error('Invalid change history in backup.');
   calculateSettlement(w,{startDate:'',endDate:'',providerId:'',query:''});
+}
+
+/** A reviewed statement becomes stale when the inputs that drive allocations change. */
+export function statementIsStale(statement: ProviderStatement, workspace: SettlementWorkspace) {
+  const current = { reports: workspace.imports, providers: workspace.providers, titles: workspace.titles, monthlyPools: workspace.monthlyPools };
+  return canonicalJson(current) !== canonicalJson(statement.inputs);
 }

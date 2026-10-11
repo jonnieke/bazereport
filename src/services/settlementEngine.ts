@@ -78,11 +78,15 @@ export function calculateSettlement(w: SettlementWorkspace, selection: ReportSel
   const selected = (r: VideoRecord) => (!selection.startDate || r.date >= selection.startDate) && (!selection.endDate || r.date <= selection.endDate);
   for (const [month, records] of [...monthRecords].sort(([a], [b]) => a.localeCompare(b))) {
     const config = w.monthlyPools[month];
-    const poolCents = config?.amountKES != null ? Math.round(config.amountKES * 100) : null;
+    const configuredPoolCents = config?.amountKES != null ? Math.round(config.amountKES * 100) : null;
     const groups = new Map<string, VideoRecord[]>();
     for (const r of records) { const id = index.get(titleKey(r.content))!.id; const group = groups.get(id) || []; group.push(r); groups.set(id, group); }
     const groupEntries = [...groups].sort(([a], [b]) => a.localeCompare(b));
     const monthViews = records.reduce((n, r) => n + r.qualifiedViews, 0);
+    const reconciliationIssue = configuredPoolCents !== null && configuredPoolCents > 0 && monthViews === 0 ? 'positive-pool-without-qualified-views' as const : undefined;
+    // A positive pool cannot be allocated without qualifying views. Leave it pending
+    // rather than presenting a misleading KES 0 result.
+    const poolCents = reconciliationIssue ? null : configuredPoolCents;
     const grossByTitle = poolCents != null ? allocateCents(poolCents, groupEntries.map(([, rows]) => rows.reduce((n, r) => n + r.qualifiedViews, 0))) : null;
     let selectedGross = 0; let selectedViews = 0; let monthIncluded = false;
     for (let i = 0; i < groupEntries.length; i++) {
@@ -102,7 +106,7 @@ export function calculateSettlement(w: SettlementWorkspace, selection: ReportSel
         aggregates.set(title.id, a);
       }
     }
-    if (monthIncluded) months.push({ month, qualifiedViews: monthViews, selectedViews, poolCents, selectedGrossCents: poolCents == null ? null : selectedGross, controlViews: config?.controlViews ?? null, complete: config?.complete ?? false });
+    if (monthIncluded) months.push({ month, qualifiedViews: monthViews, selectedViews, poolCents, selectedGrossCents: poolCents == null ? null : selectedGross, controlViews: config?.controlViews ?? null, complete: config?.complete ?? false, reconciliationIssue });
   }
   const rows = [...aggregates.values()].sort((a, b) => (b.payoutCents ?? 0) - (a.payoutCents ?? 0) || a.title.localeCompare(b.title));
   const visibleRows = rows.filter(r => (!selection.providerId || (selection.providerId === 'unassigned' ? !r.providerId : r.providerId === selection.providerId)) && (!selection.query || `${r.title} ${r.provider}`.toLowerCase().includes(selection.query.toLowerCase())));

@@ -9,7 +9,7 @@ import type { CatalogTitle, ImportedReport, MonthlyPool, ProviderStatement, Sett
 import { findPaidOverlap, calculateSettlement, catalogWithDiscoveredTitles, checkImport, csvText, money, recordKey, sha256, titleKey } from './services/settlementEngine';
 import { parseCsvContent } from './services/csvParser';
 import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
-import { validateWorkspace } from './services/settlementValidation';
+import { statementIsStale, validateWorkspace } from './services/settlementValidation';
 import { isOnfon } from './services/revenueSummary';
 import { reportingPeriod, UPLOAD_WORKFLOW_START } from './services/reportingPeriod';
 import { validateWorkbookReview, type WorkbookReview } from './services/workbookReviews';
@@ -142,7 +142,7 @@ export default function SettlementApp() {
   const statementInputError = [
     result.months.some(m => m.poolCents === null) ? 'Enter the actual monthly revenue before saving a reviewed statement.' : '',
     result.months.some(m => !m.complete) ? 'Confirm that all consumption reports for the selected months are uploaded.' : '',
-    result.months.some(m => !m.qualifiedViews && (m.poolCents ?? 0) > 0) ? 'A positive revenue pool needs qualified views before it can be allocated.' : '',
+    result.months.some(m => m.reconciliationIssue === 'positive-pool-without-qualified-views') ? 'A positive revenue pool needs qualifying views. Upload the source CSV report before it can be allocated.' : '',
   ].filter(Boolean).join(' ');
   const selectedMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && startDate.endsWith('-01') &&
     endDate === new Date(Date.UTC(Number(startDate.slice(0, 4)), Number(startDate.slice(5, 7)), 0)).toISOString().slice(0, 10) ? startDate.slice(0, 7) : 'custom';
@@ -235,13 +235,16 @@ export default function SettlementApp() {
         recordKeys: keys, inputDigest, inputs, grossCents: total(selectedRows, 'grossCents')!, payoutCents: total(selectedRows, 'payoutCents')!,
         status: 'reviewed', paymentReference: '', paidAt: null,
       };
-      update(`Saved reviewed statement ${statement.id}`, previous => ({ ...previous, statements: [statement, ...previous.statements] }));
+      // Persist discovered titles too, so the frozen catalog is the same catalog
+      // used by the server-side payment guard.
+      update(`Saved reviewed statement ${statement.id}`, previous => ({ ...previous, titles: catalogWithDiscoveredTitles(previous), statements: [statement, ...previous.statements] }));
       setActiveStatement(statement); setTab('statements');
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save statement.'); }
     finally { setBusy(false); }
   }
   function recordPayment() {
     if (!payment || !paymentReference.trim()) return;
+    if (statementIsStale(payment, w)) { setError(`Statement ${payment.id} is stale because reports, ownership, agreements, or revenue controls changed after review. Re-review the provider before recording payment.`); setPayment(null); return; }
     const overlapping = findPaidOverlap(w.statements, payment.recordKeys);
     if (overlapping) { setError(`Payment overlaps already-paid statement ${overlapping.id}. The same consumption records cannot be paid twice, even after reassignment.`); setPayment(null); return; }
     update(`Payment recorded for ${payment.id}: ${paymentReference.trim()}`, previous => ({ ...previous, statements: previous.statements.map(s => s.id === payment.id ? { ...s, status: 'paid', paymentReference: paymentReference.trim(), paidAt: new Date().toISOString() } : s) }));
@@ -251,6 +254,16 @@ export default function SettlementApp() {
     const rows = result.rows.filter(r => r.providerId === p.id);
     return { p, rows, views: rows.reduce((n, r) => n + r.qualifiedViews, 0), gross: total(rows, 'grossCents'), payout: total(rows, 'payoutCents') };
   }).filter(p => p.rows.length).sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0));
+  const reconciliationRequests = [...new Set([...Object.keys(w.monthlyPools), ...allResult.months.map(m=>m.month)])].filter(month=>month>='2026-09').sort().flatMap(month=>{
+    const allocation=allResult.months.find(m=>m.month===month); const pool=w.monthlyPools[month]; const reasons:string[]=[];
+    if (!allocation) reasons.push('No consumption CSV has been uploaded for this reporting month.');
+    else {
+      if (allocation.reconciliationIssue) reasons.push('A positive revenue pool has no qualifying views in the uploaded CSVs.');
+      if (pool?.controlViews!==null && pool?.controlViews!==undefined && pool.controlViews!==allocation.qualifiedViews) reasons.push(`Uploaded qualified views (${allocation.qualifiedViews.toLocaleString()}) do not match the control total (${pool.controlViews.toLocaleString()}).`);
+      if (!pool?.complete) reasons.push('All source CSV categories have not been confirmed.');
+    }
+    return reasons.length?[{month,reasons}]:[];
+  });
   function exportRegister() {
     downloadFile(`baze-provider-register-${uploadStart || 'all'}-${endDate || 'all'}.csv`, csvText([
       ['Period start', 'Period end', 'Provider', 'Qualified views', 'Gross KES', 'Provider payout KES', 'Status'],
@@ -286,6 +299,7 @@ export default function SettlementApp() {
           <button className="text-button" onClick={() => { const dates = [...availableHistoryMonths.map(m=>`${m}-01`), ...allResult.records.map(r=>r.date)].sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); setReportSource('auto'); if(tab==='history')setTab('reports'); }}>All dates</button>
           {['overview','reports','analytics'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
         </section>
+        {reconciliationRequests.length>0 && <div className="alert warning" role="status"><AlertTriangle size={18}/><span><strong>CSV upload needed for reconciliation.</strong>{reconciliationRequests.map(r=><span key={r.month}><br/>{r.month}: {r.reasons.join(' ')}</span>)}</span><button className="text-button" onClick={()=>setTab('imports')}>Open uploaded reports</button></div>}
         {['overview','reports','history','summaries'].includes(tab) && !invalidRange && (tab==='summaries'||reportSource==='auto') && <Suspense fallback={<Empty>Loading revenue summaries…</Empty>}><RevenueSummaryReport workspace={w} startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
         {showHistory && tab!=='summaries' && !w.providers.some(p=>p.id===providerId&&isOnfon(p)) && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId} reviews={w.workbookReviews ?? []} onReview={saveWorkbookReview}/></Suspense>}
         {sourceAware && period.history && period.uploads && <div className="alert warning" role="status">This range spans two workflows. Workbook actuals above end in August 2026; uploaded-report figures below begin in September 2026. They are shown separately to avoid counting August twice. Months awaiting revenue keep their earnings pending.</div>}
@@ -330,8 +344,8 @@ export default function SettlementApp() {
           <Panel title="Change history" eyebrow="RECENT WORKSPACE CHANGES">{w.events.length ? <div className="event-list">{w.events.slice((historyPage - 1) * 15, historyPage * 15).map(e => <div key={e.id}><CheckCircle2 size={16}/><span>{e.message}<small>{new Date(e.at).toLocaleString('en-KE')}</small></span></div>)}<div className="pagination"><button disabled={historyPage === 1} onClick={() => setHistoryPage(p => p - 1)}>Previous</button><span>Page {historyPage}</span><button disabled={historyPage * 15 >= w.events.length} onClick={() => setHistoryPage(p => p + 1)}>Next</button></div></div> : <Empty>Your changes will appear here. The four supplied reports and workbook catalog are loaded as the starting workspace.</Empty>}</Panel>
         </>}
         {tab === 'statements' && <Panel title="Saved provider statements" eyebrow="FROZEN INPUTS & PAYMENT REFERENCES">
-          <p className="panel-description">Statements keep the source reports, title mappings, monthly revenues, and shares used at review. Later edits do not rewrite them. Recording payment logs a payment you made separately; this app does not transfer funds.</p>
-          {w.statements.length ? <div className="table-scroll"><table><thead><tr><th>Statement / provider</th><th>Period</th><th className="numeric">Payout</th><th>Status</th><th>Actions</th></tr></thead><tbody>{w.statements.map(s => <tr key={s.id}><td><strong>{s.provider}</strong><small>{s.id}</small></td><td>{s.startDate}<small>to {s.endDate}</small></td><td className="numeric payout">{money(s.payoutCents)}</td><td><span className={`badge ${s.status === 'paid' ? 'green' : 'amber'}`}>{s.status === 'paid' ? 'Payment recorded' : 'Reviewed'}</span><small>{s.paymentReference}</small></td><td><div className="row-actions"><button className="text-button" onClick={() => setActiveStatement(s)}>Open</button><button className="text-button" onClick={() => void statementPdf(s).catch(e => setError(e.message))}>PDF</button>{s.status !== 'paid' && <button className="text-button" onClick={() => { setPayment(s); setPaymentReference(''); }}>Record payment</button>}</div></td></tr>)}</tbody></table></div> : <Empty>No statements saved yet. Select a provider in Provider reports, review the period, and save its statement.</Empty>}
+          <p className="panel-description">Statements keep the source reports, title mappings, monthly revenues, and shares used at review. Later edits do not rewrite them. A statement whose inputs changed must be re-reviewed before payment is recorded.</p>
+          {w.statements.length ? <div className="table-scroll"><table><thead><tr><th>Statement / provider</th><th>Period</th><th className="numeric">Payout</th><th>Status</th><th>Actions</th></tr></thead><tbody>{w.statements.map(s => {const stale=s.status==='reviewed'&&statementIsStale(s,w);return <tr key={s.id}><td><strong>{s.provider}</strong><small>{s.id}</small></td><td>{s.startDate}<small>to {s.endDate}</small></td><td className="numeric payout">{money(s.payoutCents)}</td><td><span className={`badge ${s.status === 'paid' ? 'green' : 'amber'}`}>{s.status === 'paid' ? 'Payment recorded' : stale?'Re-review required':'Reviewed'}</span><small>{stale?'Inputs changed after review':s.paymentReference}</small></td><td><div className="row-actions"><button className="text-button" onClick={() => setActiveStatement(s)}>Open</button><button className="text-button" onClick={() => void statementPdf(s).catch(e => setError(e.message))}>PDF</button>{s.status !== 'paid' && <button className="text-button" disabled={stale} onClick={() => { setPayment(s); setPaymentReference(''); }}>{stale?'Re-review required':'Record payment'}</button>}</div></td></tr>})}</tbody></table></div> : <Empty>No statements saved yet. Select a provider in Provider reports, review the period, and save its statement.</Empty>}
         </Panel>}
         <footer className="workspace-footer"><span>Baze · Content provider reconciliation</span><span>{__BAZE_CLOUD__ ? 'Shared workspace. Keep regular backups and check save status.' : 'Data stays in this browser. Keep regular workspace backups.'}</span></footer>
       </main>
