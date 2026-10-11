@@ -127,6 +127,11 @@ export default function SettlementApp() {
   const unassignedGross = total(result.unassigned, 'grossCents');
   const monthKeys = [...new Set([...availableHistoryMonths, ...allResult.months.map(m => m.month), ...Object.keys(w.monthlyPools)])].sort();
   const invalidRange = !!(startDate && endDate && startDate > endDate);
+  const statementInputError = [
+    result.months.some(m => m.poolCents === null) ? 'Enter the actual monthly revenue before saving a reviewed statement.' : '',
+    result.months.some(m => !m.complete) ? 'Confirm that all consumption reports for the selected months are uploaded.' : '',
+    result.months.some(m => !m.qualifiedViews && (m.poolCents ?? 0) > 0) ? 'A positive revenue pool needs qualified views before it can be allocated.' : '',
+  ].filter(Boolean).join(' ');
   const selectedMonth = startDate.slice(0, 7) === endDate.slice(0, 7) && startDate.endsWith('-01') &&
     endDate === new Date(Date.UTC(Number(startDate.slice(0, 4)), Number(startDate.slice(5, 7)), 0)).toISOString().slice(0, 10) ? startDate.slice(0, 7) : 'custom';
 
@@ -194,7 +199,8 @@ export default function SettlementApp() {
     setBusy(true);
     try {
       const monthly = result!.months;
-      if (selectedRows.some(r => r.payoutCents === null) || monthly.some(m => !m.complete || (!m.qualifiedViews && (m.poolCents ?? 0) > 0))) throw new Error('Enter all monthly revenues and confirm that each month’s consumption reports are complete and has qualified views before saving a reviewed statement.');
+      if (statementInputError) throw new Error(statementInputError);
+      if (selectedRows.some(r => r.payoutCents === null)) throw new Error('Resolve unavailable provider payouts before saving a reviewed statement.');
       const inputs = structuredClone({ reports: w.imports, providers: w.providers, titles: catalog, monthlyPools: w.monthlyPools });
       const serializedInputs = canonicalJson({ startDate, endDate, providerId, inputs });
       const inputDigest = await sha256(new TextEncoder().encode(serializedInputs));
@@ -281,9 +287,10 @@ export default function SettlementApp() {
           </Panel>
           <Panel title="Monthly allocation controls" eyebrow="RECONCILIATION"><div className="table-scroll"><table><thead><tr><th>Month</th><th>Uploaded qualified views</th><th>Workbook control</th><th>Revenue pool</th><th>Report completeness</th></tr></thead><tbody>{result.months.map(m => <tr key={m.month}><td>{m.month}</td><td>{m.qualifiedViews}</td><td>{m.controlViews ?? 'Not entered'}{m.controlViews !== null && m.controlViews !== m.qualifiedViews && <small className="warning-text">Difference: {m.qualifiedViews - m.controlViews}</small>}</td><td>{money(m.poolCents)}</td><td><span className={`badge ${m.complete ? 'green' : 'amber'}`}>{m.complete ? 'Confirmed complete' : 'Needs confirmation'}</span></td></tr>)}</tbody></table></div><p className="panel-description">Each monthly pool is divided by all uploaded qualified views, including unassigned titles. Filters never redistribute the full pool to a single provider.</p></Panel>
         </>}
-        {tab === 'reports' && <Panel title={selectedProvider ? `${selectedProvider.name} statement` : 'Title performance & revenue'} eyebrow={`${startDate || 'First date'} to ${endDate || 'Latest date'}`} action={<div className="heading-actions"><DownloadButton onClick={exportCurrent} disabled={invalidRange}>Export CSV</DownloadButton><button className="button primary" disabled={!selectedProvider || !selectedRows.length || invalidRange || busy} onClick={() => void saveStatement()}><FileCheck2 size={16}/>Save reviewed statement</button></div>}>
+        {tab === 'reports' && <Panel title={selectedProvider ? `${selectedProvider.name} statement` : 'Title performance & revenue'} eyebrow={`${startDate || 'First date'} to ${endDate || 'Latest date'}`} action={<div className="heading-actions"><DownloadButton onClick={exportCurrent} disabled={invalidRange}>Export CSV</DownloadButton><button className="button primary" disabled={!selectedProvider || !selectedRows.length || invalidRange || busy || !!statementInputError || selectedRows.some(r => r.payoutCents === null)} onClick={() => void saveStatement()}><FileCheck2 size={16}/>Save reviewed statement</button></div>}>
           <div className="table-toolbar"><label className="search-field"><Search size={16}/><input placeholder="Find a title…" aria-label="Search report titles" value={query} onChange={e => setQuery(e.target.value)}/></label><span className="muted">{selectedRows.length} titles · Exports include all titles for the selected provider and dates</span></div>
           {!selectedProvider && <p className="panel-description">Select a content provider to save a statement with frozen source inputs. CSV exports can also include all providers or unassigned titles.</p>}
+          {selectedProvider && statementInputError && <p className="panel-description" role="status">{statementInputError}</p>}
           <TitleTable rows={displayedRows} providers={sortedProviders} catalog={catalog}/>
         </Panel>}
         {tab === 'reconcile' && <Panel title="Titles awaiting provider assignment" eyebrow="UNASSIGNED EARNINGS" action={<DownloadButton onClick={() => downloadFile(`baze-unassigned-${startDate}-${endDate}.csv`, titleReportCsv(result.unassigned, startDate, endDate))}>Export unassigned</DownloadButton>}>
