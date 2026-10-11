@@ -12,6 +12,7 @@ import { selectWorkbookHistory } from '../src/services/workbookHistory.ts';
 import { reviewedWorkbook, workbookReviewChoices, validateWorkbookReview } from '../src/services/workbookReviews.ts';
 import { onboardOnfon } from '../src/services/onfonAccount.ts';
 import { buildRevenueSummary, ONFON_ID } from '../src/services/revenueSummary.ts';
+import { buildMonthlyCloseChecklist } from '../src/services/monthlyClose.ts';
 
 test('Onfon requires manual ownership and separates 60% content earnings from company share without double counting',()=>{
   const w=fixture();const before=calculateSettlement(w,period);
@@ -153,6 +154,16 @@ test('blank qualified views and positive pools without qualified views cannot si
   const result=calculateSettlement(workspace,period);
   assert.equal(result.months[0].reconciliationIssue,'positive-pool-without-qualified-views');
   assert.equal(result.rows.every(r=>r.grossCents===null),true);
+});
+test('monthly close checklist only closes a month after reports, revenue, ownership, statements and payments are complete',()=>{
+  const workspace=fixture();
+  const close=buildMonthlyCloseChecklist(workspace,calculateSettlement(workspace,{startDate:'',endDate:'',providerId:'',query:''}).months).find(item=>item.month==='2026-09');
+  assert.equal(close.complete,2);
+  assert.equal(close.items.find(item=>item.step==='imports').complete,true);
+  assert.equal(close.items.find(item=>item.step==='revenues').complete,true);
+  assert.equal(close.items.find(item=>item.step==='reconcile').complete,false);
+  assert.equal(close.items.find(item=>item.step==='statements').complete,false);
+  assert.equal(close.items.find(item=>item.step==='payment').complete,false);
 });
 test('reviewed statements become stale when calculation inputs change',()=>{
   const workspace=fixture(); const selected={...period,providerId:'example-owner'}; const result=calculateSettlement(workspace,selected); const rows=result.visibleRows;

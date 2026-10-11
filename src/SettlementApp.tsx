@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, CircleDollarSign, FileCheck2, FileText, FolderOpen, LayoutDashboard, Link2, Plus, Search, ShieldCheck, Upload, Users, AlertTriangle } from 'lucide-react';
+import { ArrowRight, CheckCircle2, CircleDollarSign, ClipboardCheck, FileCheck2, FileText, FolderOpen, LayoutDashboard, Link2, Plus, Search, ShieldCheck, Upload, Users, AlertTriangle } from 'lucide-react';
 import seed from './data/emptyWorkspace.json';
 import historyMonths from './data/emptyMonths.json';
 const WorkbookHistoryReport = lazy(() => import('./components/settlement/WorkbookHistoryReport'));
@@ -19,9 +19,10 @@ import { downloadFile, statementPdf, titleReportCsv } from './services/settlemen
 import { deleteProviderAccount, restoreProviderAccount } from './services/providerLifecycle';
 import { CatalogManager } from './components/settlement/CatalogManager';
 import { RevenueManager } from './components/settlement/RevenueManager';
+import { MonthlyCloseChecklist } from './components/settlement/MonthlyCloseChecklist';
 import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
 
-type Tab = 'summaries' | 'analytics' | 'history' | 'overview' | 'reports' | 'reconcile' | 'catalog' | 'revenues' | 'imports' | 'statements';
+type Tab = 'summaries' | 'analytics' | 'history' | 'overview' | 'reports' | 'reconcile' | 'catalog' | 'revenues' | 'close' | 'imports' | 'statements';
 const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
@@ -31,6 +32,7 @@ const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'reconcile', label: 'Reconciliation', icon: Link2 },
   { id: 'catalog', label: 'Providers & titles', icon: Users },
   { id: 'revenues', label: 'Monthly revenues', icon: CircleDollarSign },
+  { id: 'close', label: 'Monthly close', icon: ClipboardCheck },
   { id: 'imports', label: 'Uploaded reports', icon: FolderOpen },
   { id: 'statements', label: 'Saved statements', icon: FileCheck2 },
 ];
@@ -41,6 +43,7 @@ const labels: Record<Tab, string> = {
   overview: 'Your provider payment workspace', reports: 'Provider performance & earnings',
   reconcile: 'Reconcile title ownership', catalog: 'Manage providers & titles',
   revenues: 'Enter actual monthly revenue', imports: 'Upload & manage consumption reports',
+  close: 'Close a reporting month',
   statements: 'Reviewed statements & payment records',
 };
 const total = (rows: { grossCents: number | null; payoutCents: number | null }[], field: 'grossCents' | 'payoutCents') =>
@@ -335,6 +338,7 @@ export default function SettlementApp() {
         </Panel>}
         {tab === 'catalog' && <CatalogManager titles={catalog} providers={w.providers} onSaveTitle={saveTitle} onSaveProvider={saveProvider} onDeleteProvider={deleteProvider} onRestoreProvider={restoreProvider}/>}
         {tab === 'revenues' && <><p className="panel-description">Historical revenues through August 2026 are already recorded in Workbook actuals. Enter new workflow revenues from September 2026 onward here. Blank revenue remains pending until the actual amount is provided.</p><RevenueManager months={allResult.months.filter(m=>m.month >= '2026-09')} pools={Object.fromEntries(Object.entries(w.monthlyPools).filter(([m])=>m >= '2026-09'))} onSave={savePool}/></>}
+        {tab === 'close' && <MonthlyCloseChecklist workspace={w} allocations={allResult.months.filter(m=>m.month >= '2026-09')} onNavigate={step => { setTab(step === 'payment' ? 'statements' : step); setProviderId(''); setQuery(''); }}/>} 
         {tab === 'imports' && <>
           <Panel title="Consumption report library" eyebrow="SOURCE DATA" action={<button className="button primary" onClick={() => inputRef.current?.click()} disabled={busy}><Plus size={16}/>Upload CSV</button>}>
             <p className="panel-description">Upload each category report for the month. Identical rows are counted once across overlapping reports. Conflicting revisions require removal of the superseded report before import. Removing a report does not alter saved statements.</p>
