@@ -1,10 +1,20 @@
 import type { SettlementWorkspace } from '../types/settlement';
 import { calculateSettlement, recordKey, titleKey } from './settlementEngine.ts';
 import { canonicalJson } from './canonicalJson.ts';
+import { validateWorkbookReview } from './workbookReviews.ts';
 
 export function validateWorkspace(value: unknown): asserts value is SettlementWorkspace {
   if (!value || typeof value !== 'object') throw new Error('Invalid workspace backup.');
   const w = value as SettlementWorkspace;
+  if (w.workbookReviews !== undefined) {
+    if (!Array.isArray(w.workbookReviews)) throw new Error('Invalid workbook reviews in backup.');
+    const ids = new Set<string>();
+    for (const review of w.workbookReviews) {
+      validateWorkbookReview(review);
+      if (ids.has(review.id)) throw new Error('Duplicate workbook review in backup.');
+      ids.add(review.id);
+    }
+  }
   if (w.schemaVersion !== 1 || !Array.isArray(w.providers) || !Array.isArray(w.titles) || !Array.isArray(w.imports) || !Array.isArray(w.events) || !Array.isArray(w.statements) || !w.monthlyPools || typeof w.monthlyPools !== 'object') throw new Error('This is not a supported Baze workspace backup.');
   const providerIds = new Set<string>();
   for (const p of w.providers) {

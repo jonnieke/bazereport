@@ -10,6 +10,7 @@ import { parseCsvContent } from './services/csvParser';
 import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
 import { validateWorkspace } from './services/settlementValidation';
 import { reportingPeriod, UPLOAD_WORKFLOW_START } from './services/reportingPeriod';
+import { validateWorkbookReview, type WorkbookReview } from './services/workbookReviews';
 import { canonicalJson } from './services/canonicalJson';
 import { supabase, workspaceId } from './services/cloudClient';
 import { downloadFile, statementPdf, titleReportCsv } from './services/settlementExports';
@@ -153,12 +154,17 @@ export default function SettlementApp() {
   }
 
   function update(message: string, transform: (previous: SettlementWorkspace) => SettlementWorkspace) {
+    setSaving(true);
     setWorkspace(previous => {
       if (!previous) return previous;
       const next = transform(previous);
       return { ...next, events: [{ id: crypto.randomUUID(), at: new Date().toISOString(), message }, ...next.events] };
     });
     setNotice(message); setError('');
+  }
+  function saveWorkbookReview(review: WorkbookReview) {
+    validateWorkbookReview(review);
+    update(`Workbook review: ${review.kind === 'views' ? 'view count' : 'record choice'} · ${review.note}`, previous => ({ ...previous, workbookReviews: [...(previous.workbookReviews ?? []), review] }));
   }
   function saveTitle(title: CatalogTitle) {
     update(`Saved title: ${title.name}`, previous => ({ ...previous, titles: [...catalogWithDiscoveredTitles(previous).filter(t => t.id !== title.id), title] }));
@@ -276,7 +282,7 @@ export default function SettlementApp() {
           <button className="text-button" onClick={() => { const dates = [...availableHistoryMonths.map(m=>`${m}-01`), ...allResult.records.map(r=>r.date)].sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); setReportSource('auto'); if(tab==='history')setTab('reports'); }}>All dates</button>
           {['overview','reports','analytics'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
         </section>
-        {showHistory && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId}/></Suspense>}
+        {showHistory && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId} reviews={w.workbookReviews ?? []} onReview={saveWorkbookReview}/></Suspense>}
         {sourceAware && period.history && period.uploads && <div className="alert warning" role="status">This range spans two workflows. Workbook actuals above end in August 2026; uploaded-report figures below begin in September 2026. They are shown separately to avoid counting August twice. Months awaiting revenue keep their earnings pending.</div>}
         {reportSource==='uploads' && ['overview','reports','analytics'].includes(tab) && <div className="alert warning" role="status">CSV audit view: pre-September calculations are for comparison only. Recorded workbook actuals remain the authoritative figures through August 2026.</div>}
         {tab === 'analytics' && showUploads && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={uploadStart} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}

@@ -8,6 +8,33 @@ import { buildPerformance } from '../src/services/performanceAnalytics.ts';
 import { validateWorkspace } from '../src/services/settlementValidation.ts';
 import { reportingPeriod } from '../src/services/reportingPeriod.ts';
 import { workbookRevenueMonths } from '../src/services/workbookHistory.ts';
+import { selectWorkbookHistory } from '../src/services/workbookHistory.ts';
+import { reviewedWorkbook, workbookReviewChoices, validateWorkbookReview } from '../src/services/workbookReviews.ts';
+
+test('workbook reviews persist with backups, preserve source money, and can be reversed',()=>{
+  const section={id:'s1',month:'2026-07',originalDate:'2026-07-01',providerId:'a',provider:'Example owner',source:'Sheet!A1:H2',dateNote:'',controlViews:10,poolCents:10000,workbookTotal:null,duplicateSources:[],rows:[{title:'Example title',views:null,grossCents:1000,payoutCents:600,sharePct:60,source:'Sheet!A2:H2',issues:['Missing or invalid workbook views']}]};
+  const history={sha256:'a'.repeat(64),sections:[section,{...structuredClone(section),id:'s2'}]};
+  const original=structuredClone(history);
+  const base={id:'review-1',sourceSha256:history.sha256,note:'Confirmed against fictional source report',at:'2026-10-11T00:00:00Z'};
+  const count={...base,kind:'views',sectionId:'s1',rowIndex:0,views:10};
+  const choice={...base,id:'review-2',kind:'section',groupKey:'2026-07/a',sectionId:'s1',dateMode:'interpreted'};
+  const w=fixture();w.workbookReviews=[count,choice];validateWorkspace(w);
+  const restored=JSON.parse(JSON.stringify(w));validateWorkspace(restored);
+  const selection={startDate:'2026-07-01',endDate:'2026-07-31',providerId:'',dateMode:'interpreted'};
+  const choices=workbookReviewChoices(history,restored.workbookReviews,'interpreted');
+  const r=selectWorkbookHistory(reviewedWorkbook(history,restored.workbookReviews),selection,choices);
+  assert.equal(r.views,10);assert.equal(r.grossCents,1000);assert.equal(r.payoutCents,600);
+  assert.deepEqual(history,original);
+  assert.deepEqual(workbookReviewChoices(history,[choice],'stored'),{});
+  assert.deepEqual(workbookReviewChoices({...history,sha256:'b'.repeat(64)},[choice],'interpreted'),{});
+  assert.equal(reviewedWorkbook({...history,sha256:'b'.repeat(64)},[count]).sections[0].rows[0].views,null);
+  assert.equal(reviewedWorkbook(history,[count,{...count,id:'review-3',views:null}]).sections[0].rows[0].views,null);
+  assert.deepEqual(workbookReviewChoices(history,[choice,{...choice,id:'review-4',sectionId:null}],'interpreted'),{});
+  const zero=reviewedWorkbook(history,[{...count,views:0}]);assert.equal(zero.sections[0].rows[0].views,0);
+  for(const views of [-1,1.2,Number.MAX_SAFE_INTEGER+1,'10'])assert.throws(()=>validateWorkbookReview({...count,views}));
+  assert.throws(()=>validateWorkbookReview({...count,note:' '}));
+  w.workbookReviews.push(count);assert.throws(()=>validateWorkspace(w),/Duplicate workbook review/);
+});
 
 test('historical monthly revenue counts repeated global pools once and flags disagreement',()=>{
   const history={sections:[
