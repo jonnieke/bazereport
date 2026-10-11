@@ -11,3 +11,7 @@ export async function saveWorkspace(workspace: SettlementWorkspace): Promise<voi
   const db = await openDatabase();
   return new Promise((resolve, reject) => { const t = db.transaction('workspace', 'readwrite'); t.objectStore('workspace').put(workspace, 'current'); t.oncomplete = () => { db.close(); resolve(); }; t.onerror = () => { db.close(); reject(t.error); }; t.onabort = () => { db.close(); reject(t.error); }; });
 }
+export async function getWorkspaceAccessRole(): Promise<'admin' | 'view_only'> {
+  if (__BAZE_CLOUD__) return (await import('./cloudStorage')).getCloudWorkspaceAccessRole() ?? 'view_only';
+  return 'admin';
+}

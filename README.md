@@ -18,7 +18,7 @@ A fresh development checkout starts with an empty workspace. On the original wor
 
 Production builds always use authenticated cloud mode. Configure the browser-safe values in `.env.example` in Vercel. With missing configuration, the site shows a setup-pending screen. Supabase URL, publishable key and workspace ID are required. Never expose a service-role key or personal access token.
 
-The production workspace is provisioned in Supabase with member-only access. Applied schema migrations are tracked in `supabase/migrations/`; `supabase/schema.sql` documents the schema. Browser-safe environment values are configured in Vercel. First access uses an administrator-generated one-time setup link; invited users then sign in with email and password. Custom SMTP is not configured, so password recovery requires an administrator-generated setup link.
+The production workspace is provisioned in Supabase with member-only access. Administrators can provision workspace roles under **Workspace access**. Administrators can change workspace data; view-only reviewers can inspect and export it. Role checks are enforced by the database save function as well as the interface. Provisioning an email does not create an Auth user or send an invitation: an administrator must still generate the one-time setup link in Supabase Authentication. Applied schema migrations are tracked in `supabase/migrations/`; `supabase/schema.sql` documents the schema. Browser-safe environment values are configured in Vercel. Custom SMTP is not configured, so password recovery requires an administrator-generated setup link.
 
 ## Data protection
 
