@@ -2,8 +2,6 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import emptyHistory from '../../data/emptyHistory.json';
 import type { ProviderPaymentRecord, SettlementWorkspace } from '../../types/settlement';
 import { calculateSettlement, money } from '../../services/settlementEngine';
-import { selectWorkbookHistory } from '../../services/workbookHistory';
-import { reviewedWorkbook, workbookReviewChoices } from '../../services/workbookReviews';
 import type { WorkbookHistory } from '../../services/workbookHistory';
 import { supabase, workspaceId } from '../../services/cloudClient';
 import { Dialog, Empty, Panel } from './WorkspaceUI';
@@ -35,13 +33,17 @@ export function ProviderPaymentTracker({ workspace, onSave }: { workspace: Settl
 
   const rows = useMemo(() => {
     const totals = new Map<string, { month: string; providerId: string; provider: string; payouts: (number | null)[] }>();
-    const reviewed = reviewedWorkbook(history, workspace.workbookReviews ?? []);
-    const choices = workbookReviewChoices(history, workspace.workbookReviews ?? [], 'interpreted');
-    const historical = selectWorkbookHistory(reviewed, { startDate: '', endDate: '2026-08-31', providerId: '', dateMode: 'interpreted' }, choices);
-    for (const section of historical.selected) {
-      const key = rowKey(section.month, section.providerId);
-      const entry = totals.get(key) ?? { month: section.month, providerId: section.providerId, provider: section.provider, payouts: [] };
-      entry.payouts.push(...section.rows.map(row => row.payoutCents));
+    const providerNames = new Map(history.providers.map(provider => [provider.id, provider.name]));
+    const conflicts = new Map<string, Set<string>>();
+    for (const conflict of history.summaryConflicts ?? []) for (const providerId of conflict.providerIds.filter((id): id is string => !!id)) {
+      const key = rowKey(conflict.month, providerId);
+      conflicts.set(key, new Set([...(conflicts.get(key) ?? []), conflict.title]));
+    }
+    for (const item of history.summaryRows ?? []) {
+      if (!item.providerId || item.month > '2026-08') continue;
+      const key = rowKey(item.month, item.providerId);
+      const entry = totals.get(key) ?? { month: item.month, providerId: item.providerId, provider: providerNames.get(item.providerId) ?? item.providerId, payouts: [] };
+      entry.payouts.push(conflicts.has(key) ? null : item.ownerCents);
       totals.set(key, entry);
     }
 
