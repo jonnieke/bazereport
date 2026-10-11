@@ -1,6 +1,7 @@
 export interface HistoryRow { title: string; views: number | null; grossCents: number | null; payoutCents: number | null; sharePct: number | null; source: string; issues: string[] }
 export interface HistorySection { id: string; month: string; originalDate: string; dateNote: string; providerId: string; provider: string; source: string; controlViews: number | null; poolCents: number | null; rows: HistoryRow[]; workbookTotal: {source:string;views:number|null;grossCents:number|null;payoutCents:number|null} | null; duplicateSources: string[] }
-export interface WorkbookHistory { sourceName: string; sha256: string; months: string[]; providers: {id:string;name:string}[]; sections: HistorySection[]; skippedSections: string[] }
+export interface SummaryRow { id:string;month:string;originalDate:string;dateNote:string;title:string;providerId:string|null;grossCents:number|null;ownerCents:number|null;companyCents:number|null;ownContent:boolean;source:string;poolCents:number|null;duplicateSources:string[];resolutionNote?:string }
+export interface WorkbookHistory { sourceName: string; sha256: string; months: string[]; providers: {id:string;name:string}[]; sections: HistorySection[]; skippedSections: string[]; summaryRows?:SummaryRow[];summaryConflicts?:{month:string;title:string;providerIds:(string|null)[];sources:string[]}[] }
 export interface HistorySelection { startDate: string; endDate: string; providerId: string; dateMode: 'interpreted' | 'stored' }
 // A global monthly pool is repeated on provider sections: never add those copies.
 export function workbookRevenueMonths(history: WorkbookHistory, selection: HistorySelection) {

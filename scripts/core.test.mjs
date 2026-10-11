@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateSettlement, checkImport, uniqueRecords, recordKey } from '../src/services/settlementEngine.ts';
+import { calculateSettlement, catalogWithDiscoveredTitles, checkImport, uniqueRecords, recordKey } from '../src/services/settlementEngine.ts';
 import { canonicalJson } from '../src/services/canonicalJson.ts';
 import { parseCsvContent } from '../src/services/csvParser.ts';
 import { deleteProviderAccount, restoreProviderAccount } from '../src/services/providerLifecycle.ts';
@@ -10,6 +10,52 @@ import { reportingPeriod } from '../src/services/reportingPeriod.ts';
 import { workbookRevenueMonths } from '../src/services/workbookHistory.ts';
 import { selectWorkbookHistory } from '../src/services/workbookHistory.ts';
 import { reviewedWorkbook, workbookReviewChoices, validateWorkbookReview } from '../src/services/workbookReviews.ts';
+import { onboardOnfon } from '../src/services/onfonAccount.ts';
+import { buildRevenueSummary, ONFON_ID } from '../src/services/revenueSummary.ts';
+
+test('Onfon requires manual ownership and separates 60% content earnings from company share without double counting',()=>{
+  const w=fixture();const before=calculateSettlement(w,period);
+  const next=onboardOnfon(w,'2026-10-11T00:00:00Z');validateWorkspace(next.workspace);
+  assert.deepEqual(next.workspace.titles,w.titles);
+  assert.equal(next.workspace.providers.find(p=>p.id===ONFON_ID).sharePct,60);
+  assert.equal(calculateSettlement(next.workspace,period).unassigned.length,1);
+  const history={providers:[],sections:[],summaryRows:[]};
+  assert.equal(buildRevenueSummary(next.workspace,history,period.startDate,period.endDate).rows.find(r=>r.providerId===ONFON_ID).totalCents,null);
+  // A user explicitly chooses Onfon for this fictional title.
+  next.workspace.titles=catalogWithDiscoveredTitles(next.workspace).map(t=>t.name==='Example Beta'?{...t,providerId:ONFON_ID}:t);
+  const after=calculateSettlement(next.workspace,period);
+  assert.equal(after.rows.find(r=>r.providerId==='example-owner').payoutCents,before.rows.find(r=>r.providerId==='example-owner').payoutCents);
+  assert.equal(after.rows.reduce((n,r)=>n+r.grossCents,0),10000);
+  const summary=buildRevenueSummary(next.workspace,history,period.startDate,period.endDate);
+  const company=summary.rows.find(r=>r.providerId===ONFON_ID);
+  assert.equal(company.contentCents,2000);assert.equal(company.companyShareCents,4000);assert.equal(company.totalCents,6000);
+  assert.equal(summary.rows.reduce((n,r)=>n+r.totalCents,0),10000);
+  assert.deepEqual(next.workspace.statements,w.statements);assert.deepEqual(next.workspace.monthlyPools,w.monthlyPools);
+  const incoming=structuredClone(next.workspace.imports[0]);incoming.id='new';incoming.sha256='b'.repeat(64);incoming.records=incoming.records.map(r=>({...r,date:'2026-10-01',content:'New unknown content'}));
+  const future={...next.workspace,imports:[...next.workspace.imports,incoming]};
+  assert.equal(catalogWithDiscoveredTitles(future).find(t=>t.name==='New unknown content').providerId,null);
+  next.workspace.monthlyPools['2026-09'].amountKES=null;
+  assert.equal(buildRevenueSummary(next.workspace,history,period.startDate,period.endDate).rows.find(r=>r.providerId===ONFON_ID).totalCents,null);
+});
+
+test('duration summaries use recorded Summary amounts and cut over to uploads only in September',()=>{
+  const w=onboardOnfon(fixture(),'2026-10-11T00:00:00Z').workspace;
+  const history={providers:[{id:'example-owner',name:'Example owner'}],sections:[],summaryRows:['2026-06','2026-07','2026-08'].map((month,i)=>({id:month,month,title:'Example title',providerId:'example-owner',grossCents:10000,ownerCents:6000,companyCents:4000,ownContent:false,poolCents:10000,dateNote:'',source:'Synthetic Summary'}))};
+  const historical=buildRevenueSummary(w,history,'2026-06-01','2026-08-31','example-owner');
+  assert.equal(historical.rows[0].totalCents,18000);assert.equal(historical.months.length,3);
+  const mixed=buildRevenueSummary(w,history,'2026-08-01','2026-09-30','example-owner');
+  assert.equal(mixed.rows[0].totalCents,10000);assert.deepEqual(mixed.months.map(r=>r.month),['2026-08','2026-09']);
+  history.summaryConflicts=[{month:'2026-08',title:'Example title',providerIds:['example-owner'],sources:[]}];
+  assert.equal(buildRevenueSummary(w,history,'2026-08-01','2026-08-31','example-owner').rows[0].totalCents,null);
+});
+
+test('historical Onfon actuals retain their recorded agreement instead of being rerated',()=>{
+  const w=onboardOnfon(fixture(),'2026-10-11T00:00:00Z').workspace;
+  const history={providers:[],sections:[],summaryRows:[{month:'2021-07',title:'Example historical owned title',providerId:ONFON_ID,grossCents:10000,ownerCents:0,companyCents:10000,ownContent:true,poolCents:10000,dateNote:''}]};
+  const r=buildRevenueSummary(w,history,'2021-07-01','2021-07-31',ONFON_ID).rows[0];
+  assert.equal(r.contentCents,10000);assert.equal(r.companyShareCents,0);assert.equal(r.totalCents,10000);
+  assert.equal(w.providers.find(p=>p.id===ONFON_ID).sharePct,60);
+});
 
 test('workbook reviews persist with backups, preserve source money, and can be reversed',()=>{
   const section={id:'s1',month:'2026-07',originalDate:'2026-07-01',providerId:'a',provider:'Example owner',source:'Sheet!A1:H2',dateNote:'',controlViews:10,poolCents:10000,workbookTotal:null,duplicateSources:[],rows:[{title:'Example title',views:null,grossCents:1000,payoutCents:600,sharePct:60,source:'Sheet!A2:H2',issues:['Missing or invalid workbook views']}]};

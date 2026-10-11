@@ -3,12 +3,14 @@ import { ArrowRight, CheckCircle2, CircleDollarSign, FileCheck2, FileText, Folde
 import seed from './data/emptyWorkspace.json';
 import historyMonths from './data/emptyMonths.json';
 const WorkbookHistoryReport = lazy(() => import('./components/settlement/WorkbookHistoryReport'));
+const RevenueSummaryReport = lazy(() => import('./components/settlement/RevenueSummaryReport'));
 const PerformanceAnalytics = lazy(() => import('./components/settlement/PerformanceAnalytics'));
 import type { CatalogTitle, ImportedReport, MonthlyPool, ProviderStatement, SettlementProvider, SettlementWorkspace } from './types/settlement';
 import { findPaidOverlap, calculateSettlement, catalogWithDiscoveredTitles, checkImport, csvText, money, recordKey, sha256, titleKey } from './services/settlementEngine';
 import { parseCsvContent } from './services/csvParser';
 import { loadWorkspace, saveWorkspace } from './services/settlementStorage';
 import { validateWorkspace } from './services/settlementValidation';
+import { isOnfon } from './services/revenueSummary';
 import { reportingPeriod, UPLOAD_WORKFLOW_START } from './services/reportingPeriod';
 import { validateWorkbookReview, type WorkbookReview } from './services/workbookReviews';
 import { canonicalJson } from './services/canonicalJson';
@@ -19,10 +21,11 @@ import { CatalogManager } from './components/settlement/CatalogManager';
 import { RevenueManager } from './components/settlement/RevenueManager';
 import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
 
-type Tab = 'analytics' | 'history' | 'overview' | 'reports' | 'reconcile' | 'catalog' | 'revenues' | 'imports' | 'statements';
+type Tab = 'summaries' | 'analytics' | 'history' | 'overview' | 'reports' | 'reconcile' | 'catalog' | 'revenues' | 'imports' | 'statements';
 const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
+  { id: 'summaries', label: 'Revenue summaries', icon: CircleDollarSign },
   { id: 'reports', label: 'Provider reports', icon: FileText },
   { id: 'history', label: 'Workbook actuals', icon: FileText },
   { id: 'reconcile', label: 'Reconciliation', icon: Link2 },
@@ -32,6 +35,7 @@ const tabs: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'statements', label: 'Saved statements', icon: FileCheck2 },
 ];
 const labels: Record<Tab, string> = {
+  summaries: 'Provider revenue summaries',
   analytics: 'Provider & title performance analytics',
   history: 'Recorded provider actuals',
   overview: 'Your provider payment workspace', reports: 'Provider performance & earnings',
@@ -115,7 +119,7 @@ export default function SettlementApp() {
 
   const allResult = useMemo(() => workspace ? calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' }) : null, [workspace]);
   const period = reportingPeriod(startDate, endDate);
-  const sourceAware = ['overview', 'reports', 'analytics', 'revenues'].includes(tab) && reportSource === 'auto';
+  const sourceAware = tab === 'summaries' || (['overview', 'reports', 'analytics', 'revenues'].includes(tab) && reportSource === 'auto');
   const showHistory = tab === 'history' || (sourceAware && period.history);
   const showUploads = tab !== 'history' && (!sourceAware || period.uploads);
   const uploadStart = sourceAware ? period.uploadsStart : startDate;
@@ -282,7 +286,8 @@ export default function SettlementApp() {
           <button className="text-button" onClick={() => { const dates = [...availableHistoryMonths.map(m=>`${m}-01`), ...allResult.records.map(r=>r.date)].sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); setReportSource('auto'); if(tab==='history')setTab('reports'); }}>All dates</button>
           {['overview','reports','analytics'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
         </section>
-        {showHistory && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId} reviews={w.workbookReviews ?? []} onReview={saveWorkbookReview}/></Suspense>}
+        {['overview','reports','history','summaries'].includes(tab) && !invalidRange && (tab==='summaries'||reportSource==='auto') && <Suspense fallback={<Empty>Loading revenue summaries…</Empty>}><RevenueSummaryReport workspace={w} startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
+        {showHistory && tab!=='summaries' && !w.providers.some(p=>p.id===providerId&&isOnfon(p)) && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId} reviews={w.workbookReviews ?? []} onReview={saveWorkbookReview}/></Suspense>}
         {sourceAware && period.history && period.uploads && <div className="alert warning" role="status">This range spans two workflows. Workbook actuals above end in August 2026; uploaded-report figures below begin in September 2026. They are shown separately to avoid counting August twice. Months awaiting revenue keep their earnings pending.</div>}
         {reportSource==='uploads' && ['overview','reports','analytics'].includes(tab) && <div className="alert warning" role="status">CSV audit view: pre-September calculations are for comparison only. Recorded workbook actuals remain the authoritative figures through August 2026.</div>}
         {tab === 'analytics' && showUploads && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={uploadStart} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
