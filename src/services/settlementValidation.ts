@@ -15,6 +15,16 @@ export function validateWorkspace(value: unknown): asserts value is SettlementWo
       ids.add(review.id);
     }
   }
+  if (w.payments !== undefined) {
+    if (!Array.isArray(w.payments)) throw new Error('Invalid provider payment records in backup.');
+    const paymentKeys = new Set<string>();
+    for (const payment of w.payments) {
+      if (!payment || !/^\d{4}-(0[1-9]|1[0-2])$/.test(payment.month) || typeof payment.providerId !== 'string' || !payment.providerId || !Number.isSafeInteger(payment.amountCents) || payment.amountCents < 0 || typeof payment.paidAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(payment.paidAt) || !Number.isFinite(Date.parse(payment.paidAt)) || typeof payment.reference !== 'string' || !payment.reference.trim() || payment.reference.length > 300) throw new Error('Each payment record needs a month, provider, non-negative amount, date, and payment reference.');
+      const key = `${payment.month}/${payment.providerId}`;
+      if (paymentKeys.has(key)) throw new Error('Duplicate provider payment record for the same month.');
+      paymentKeys.add(key);
+    }
+  }
   if (w.schemaVersion !== 1 || !Array.isArray(w.providers) || !Array.isArray(w.titles) || !Array.isArray(w.imports) || !Array.isArray(w.events) || !Array.isArray(w.statements) || !w.monthlyPools || typeof w.monthlyPools !== 'object') throw new Error('This is not a supported Baze workspace backup.');
   const providerIds = new Set<string>();
   for (const p of w.providers) {

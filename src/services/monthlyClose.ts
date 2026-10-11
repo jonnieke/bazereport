@@ -23,14 +23,15 @@ export function buildMonthlyCloseChecklist(workspace: SettlementWorkspace, alloc
     const unassigned = monthResult.rows.filter(row => !row.providerId && row.qualifiedViews > 0);
     const freshStatements = workspace.statements.filter(statement => statement.startDate <= `${month}-31` && statement.endDate >= `${month}-01` && !statementIsStale(statement, workspace));
     const reviewedProviderIds = new Set(freshStatements.filter(statement => assignedProviderIds.includes(statement.providerId)).map(statement => statement.providerId));
-    const paidProviderIds = new Set(freshStatements.filter(statement => statement.status === 'paid' && assignedProviderIds.includes(statement.providerId)).map(statement => statement.providerId));
+    const paidProviderIds = new Set((workspace.payments ?? []).filter(payment => payment.month === month && assignedProviderIds.includes(payment.providerId)).map(payment => payment.providerId));
     const payments = assignedProviderIds.map(providerId => {
       const provider = workspace.providers.find(item => item.id === providerId);
       const providerRows = monthResult.rows.filter(row => row.providerId === providerId);
       const expectedCents = providerRows.some(row => row.payoutCents === null) ? null : providerRows.reduce((sum, row) => sum + (row.payoutCents ?? 0), 0);
       const statement = freshStatements.find(item => item.providerId === providerId && item.startDate <= `${month}-01` && item.endDate >= monthDates(month).endDate);
-      const paidCents = statement?.status === 'paid' ? statement.payoutCents : 0;
-      const status: MonthlyClosePayment['status'] = statement?.status ?? 'pending';
+      const manualPayment = workspace.payments?.find(payment => payment.month === month && payment.providerId === providerId);
+      const paidCents = manualPayment?.amountCents ?? 0;
+      const status: MonthlyClosePayment['status'] = manualPayment ? 'paid' : statement?.status === 'reviewed' ? 'reviewed' : 'pending';
       return { providerId, provider: provider?.name ?? providerId, expectedCents, paidCents, balanceCents: expectedCents === null ? null : Math.max(0, expectedCents - paidCents), status };
     });
     const items: MonthlyCloseItem[] = [
