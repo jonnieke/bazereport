@@ -127,7 +127,9 @@ export default function SettlementApp() {
 
   const allResult = useMemo(() => workspace ? calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' }) : null, [workspace]);
   const period = reportingPeriod(startDate, endDate);
-  const sourceAware = tab === 'summaries' || (['overview', 'reports', 'analytics', 'revenues'].includes(tab) && reportSource === 'auto');
+  // Analytics is based on uploaded viewing reports for every selected date range.
+  // The historical workbook is financial/provider actuals and belongs on its own page.
+  const sourceAware = tab === 'summaries' || (['overview', 'reports', 'revenues'].includes(tab) && reportSource === 'auto');
   const showHistory = tab === 'history' || (sourceAware && period.history);
   const showUploads = tab !== 'history' && (!sourceAware || period.uploads);
   const uploadStart = sourceAware ? period.uploadsStart : startDate;
@@ -272,7 +274,7 @@ export default function SettlementApp() {
     }
     return reasons.length?[{month,reasons}]:[];
   });
-  const showReconciliationNotice = reconciliationRequests.length > 0 && ['overview','reports','analytics','reconcile','revenues','imports'].includes(tab);
+  const showReconciliationNotice = reconciliationRequests.length > 0 && ['overview','reports','reconcile','revenues','imports'].includes(tab);
   function exportRegister() {
     downloadFile(`baze-provider-register-${uploadStart || 'all'}-${endDate || 'all'}.csv`, csvText([
       ['Period start', 'Period end', 'Provider', 'Qualified views', 'Gross KES', 'Provider payout KES', 'Status'],
@@ -292,7 +294,7 @@ export default function SettlementApp() {
       <header className="topbar"><div className="breadcrumb">Baze Analytics <span>/</span> Content provider operations</div><div className="topbar-status"><span className={`status-dot ${saving || saveFailed ? 'pending' : ''}`}/>{saveFailed ? 'Not saved — download backup' : saving ? 'Saving changes…' : __BAZE_CLOUD__ ? 'Saved to cloud' : 'Saved on this browser'}</div></header>
       <main className="workspace-content">
         {!canEdit && <div className="alert info" role="status"><ShieldCheck size={18}/><span><strong>View-only access.</strong> You can review and export reports. Uploading data, editing provider information, and recording payments are disabled.</span></div>}
-        <div className="page-heading"><div><span className="eyebrow">CONTENT PROVIDER OPERATIONS</span><h1>{labels[tab]}</h1><p>Turn consumption reports into clear, traceable provider payments.</p></div><div className="heading-actions"><DownloadButton onClick={() => downloadFile(`baze-workspace-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(w, null, 2), 'application/json')}>Backup workspace</DownloadButton>{canEdit && !['payments','statements'].includes(tab) && <button className="button primary" disabled={busy} onClick={() => inputRef.current?.click()}><Upload size={16}/>{busy ? 'Processing…' : 'Upload report'}</button>}</div></div>
+        <div className="page-heading"><div><span className="eyebrow">CONTENT PROVIDER OPERATIONS</span><h1>{labels[tab]}</h1><p>{tab === 'analytics' ? 'Compare provider and title view performance over time to spot what is improving or declining.' : 'Turn consumption reports into clear, traceable provider payments.'}</p></div><div className="heading-actions"><DownloadButton onClick={() => downloadFile(`baze-workspace-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(w, null, 2), 'application/json')}>Backup workspace</DownloadButton>{canEdit && !['payments','statements'].includes(tab) && <button className="button primary" disabled={busy} onClick={() => inputRef.current?.click()}><Upload size={16}/>{busy ? 'Processing…' : 'Upload report'}</button>}</div></div>
         {canEdit && <input ref={inputRef} hidden type="file" accept=".csv,text/csv" aria-label="Upload consumption CSV" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void stageCsv(file); }}/>}
         {canEdit && <input ref={backupRef} hidden type="file" accept=".json,application/json" aria-label="Restore workspace backup" onChange={async e => {
           const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
@@ -307,13 +309,13 @@ export default function SettlementApp() {
           <label>To<input type="date" value={endDate} onInput={e => { setEndDate(e.currentTarget.value); setReportSource('auto'); }} onChange={e => { setEndDate(e.target.value); setReportSource('auto'); }}/></label>
           <label className="provider-filter">Content provider<select value={providerId} onChange={e => setProviderId(e.target.value)}><option value="">All providers</option><option value="unassigned">Unassigned titles</option>{reportProviders.map(p => <option key={p.id} value={p.id}>{p.name}{p.deletedAt ? ' (deleted account)' : ''}</option>)}</select></label>
           <button className="text-button" onClick={() => { const dates = [...availableHistoryMonths.map(m=>`${m}-01`), ...allResult.records.map(r=>r.date)].sort(); setStartDate(dates[0] ?? ''); setEndDate(dates.at(-1) ?? ''); setProviderId(''); setReportSource('auto'); if(tab==='history')setTab('reports'); }}>All dates</button>
-          {['overview','reports','analytics'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
+          {['overview','reports'].includes(tab) && <label>Report source<select aria-label="Report source" value={reportSource} onChange={e=>setReportSource(e.target.value as 'auto'|'uploads')}><option value="auto">Actuals by period (automatic)</option><option value="uploads">Uploaded CSV audit (all dates)</option></select></label>}
         </section>}
         {showReconciliationNotice && <div className="alert warning" role="status"><AlertTriangle size={18}/><span><strong>CSV reconciliation needs attention.</strong>{reconciliationRequests.map(r=><span key={r.month}><br/>{r.month}: {r.reasons.join(' ')}</span>)}</span><button className="text-button" onClick={()=>setTab(reconciliationRequests.some(r=>r.reasons.some(reason=>reason.startsWith('Consumption CSVs are uploaded'))) ? 'revenues' : 'imports')}>{reconciliationRequests.some(r=>r.reasons.some(reason=>reason.startsWith('Consumption CSVs are uploaded'))) ? 'Confirm monthly set' : 'Open uploaded reports'}</button></div>}
         {['overview','reports','history','summaries'].includes(tab) && !invalidRange && (tab==='summaries'||reportSource==='auto') && <Suspense fallback={<Empty>Loading revenue summaries…</Empty>}><RevenueSummaryReport workspace={w} startDate={startDate} endDate={endDate} providerId={providerId}/></Suspense>}
         {showHistory && tab!=='summaries' && !w.providers.some(p=>p.id===providerId&&isOnfon(p)) && !invalidRange && <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}><WorkbookHistoryReport startDate={startDate} endDate={tab==='history' ? endDate : period.historyEnd} providerId={providerId} reviews={w.workbookReviews ?? []} onReview={saveWorkbookReview}/></Suspense>}
         {sourceAware && period.history && period.uploads && <div className="alert warning" role="status">This range spans two workflows. Workbook actuals above end in August 2026; uploaded-report figures below begin in September 2026. They are shown separately to avoid counting August twice. Months awaiting revenue keep their earnings pending.</div>}
-        {reportSource==='uploads' && ['overview','reports','analytics'].includes(tab) && <div className="alert warning" role="status">CSV audit view: pre-September calculations are for comparison only. Recorded workbook actuals remain the authoritative figures through August 2026.</div>}
+        {reportSource==='uploads' && ['overview','reports'].includes(tab) && <div className="alert warning" role="status">CSV audit view: pre-September calculations are for comparison only. Recorded workbook actuals remain the authoritative figures through August 2026.</div>}
         {tab === 'analytics' && showUploads && <Suspense fallback={<Empty>Loading performance analytics…</Empty>}><PerformanceAnalytics workspace={w} startDate={uploadStart} endDate={endDate} providerId={providerId} onProvider={setProviderId}/></Suspense>}
         {invalidRange && <div className="alert error" role="alert">The start date must be on or before the end date.</div>}
         {showUploads && ['overview', 'reports', 'reconcile'].includes(tab) && <>
