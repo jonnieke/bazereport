@@ -15,6 +15,7 @@ export function ProviderPaymentTracker({ workspace, onSave }: { workspace: Settl
   const [historyStatus, setHistoryStatus] = useState(__BAZE_CLOUD__ ? 'Loading historical provider amounts…' : '');
   const [monthFilter, setMonthFilter] = useState('latest');
   const [providerFilter, setProviderFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [editing, setEditing] = useState<PaymentRow | null>(null);
   const [paidAt, setPaidAt] = useState(new Date().toISOString().slice(0, 10));
   const [amount, setAmount] = useState('');
@@ -68,12 +69,20 @@ export function ProviderPaymentTracker({ workspace, onSave }: { workspace: Settl
     } satisfies PaymentRow)).sort((a, b) => b.month.localeCompare(a.month) || a.provider.localeCompare(b.provider));
   }, [history, workspace]);
 
-  const months = [...new Set(rows.map(row => row.month))];
-  const activeMonth = monthFilter === 'latest' ? (rows[0]?.month ?? '') : monthFilter;
-  const providers = [...new Map(rows.map(row => [row.providerId, row.provider])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const visible = rows.filter(row => (!activeMonth || row.month === activeMonth) && (!providerFilter || row.providerId === providerFilter));
+  // Zero-value historical allocations are not outstanding payments. Keep a row
+  // if it has a payment record, a positive amount due, or an unavailable amount
+  // that still needs reconciliation.
+  const payableRows = rows.filter(row => row.paid || row.dueCents === null || row.dueCents > 0);
+  const months = [...new Set(payableRows.map(row => row.month))];
+  const activeMonth = monthFilter === 'latest' ? (payableRows[0]?.month ?? '') : monthFilter;
+  const providers = [...new Map(payableRows.map(row => [row.providerId, row.provider])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const visible = payableRows.filter(row => {
+    const status = row.paid ? 'paid' : row.dueCents === null ? 'unavailable' : 'pending';
+    return (!activeMonth || row.month === activeMonth) && (!providerFilter || row.providerId === providerFilter) && (!statusFilter || status === statusFilter);
+  });
   const paidCount = rows.filter(row => row.paid).length;
-  const pendingRows = rows.filter(row => !row.paid);
+  const pendingRows = rows.filter(row => !row.paid && row.dueCents !== null && row.dueCents > 0);
+  const unavailableRows = rows.filter(row => !row.paid && row.dueCents === null);
   const pendingCents = pendingRows.reduce((sum, row) => sum + (row.dueCents ?? 0), 0);
 
   function openPayment(row: PaymentRow) {
@@ -96,7 +105,8 @@ export function ProviderPaymentTracker({ workspace, onSave }: { workspace: Settl
       <p className="panel-description">Record payments here after Finance pays outside Baze. Each row shows the provider, month, amount due, payment date, amount recorded, and bank or M-Pesa reference. Saving a record only updates this tracker; it does not send money.</p>
       <div className="metric-grid payment-metrics">
         <div className="metric"><span>Paid provider months</span><strong>{paidCount}</strong><small>Payment date and reference recorded</small></div>
-        <div className="metric"><span>Pending provider months</span><strong>{pendingRows.length}</strong><small>Amounts may be unavailable where source figures are incomplete</small></div>
+        <div className="metric"><span>Pending provider months</span><strong>{pendingRows.length}</strong><small>Known positive amounts awaiting payment</small></div>
+        <div className="metric"><span>Amount unavailable</span><strong>{unavailableRows.length}</strong><small>Revenue or source figures need attention first</small></div>
         <div className="metric accent"><span>Known pending amounts</span><strong>{money(pendingCents)}</strong><small>Sum of unpaid amounts currently available</small></div>
       </div>
       {historyStatus && <p className="panel-description" role="status">{historyStatus}</p>}
@@ -104,9 +114,10 @@ export function ProviderPaymentTracker({ workspace, onSave }: { workspace: Settl
         <div className="table-toolbar payment-filters">
           <label>Month<select aria-label="Payment month" value={activeMonth} onChange={event => setMonthFilter(event.target.value)}><option value="">All months</option>{months.map(month => <option key={month} value={month}>{new Date(`${month}-02T00:00:00`).toLocaleDateString('en-KE', { month: 'long', year: 'numeric' })}</option>)}</select></label>
           <label>Provider<select aria-label="Payment provider" value={providerFilter} onChange={event => setProviderFilter(event.target.value)}><option value="">All providers</option>{providers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+          <label>Status<select aria-label="Payment status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="">All statuses</option><option value="paid">Paid</option><option value="pending">Pending payment</option><option value="unavailable">Amount unavailable</option></select></label>
           <span className="muted">{visible.length} provider-months</span>
         </div>
-        {visible.length ? <div className="table-scroll"><table><thead><tr><th>Month</th><th>Provider</th><th className="numeric">Amount due</th><th>Status</th><th>Paid on</th><th className="numeric">Amount recorded</th><th>Bank / M-Pesa reference</th><th>Action</th></tr></thead><tbody>{visible.map(row => <tr key={rowKey(row.month, row.providerId)}><td>{new Date(`${row.month}-02T00:00:00`).toLocaleDateString('en-KE', { month: 'short', year: 'numeric' })}</td><td><strong>{row.provider}</strong></td><td className="numeric payout">{row.dueCents === null ? 'Unavailable' : money(row.dueCents)}</td><td><span className={`badge ${row.paid ? 'green' : 'amber'}`}>{row.paid ? 'Paid' : 'Pending'}</span></td><td>{row.paid?.paidAt ?? '—'}</td><td className="numeric">{row.paid ? money(row.paid.amountCents) : '—'}</td><td>{row.paid?.reference ?? '—'}</td><td><button className="text-button" onClick={() => openPayment(row)}>{row.paid ? 'Edit record' : 'Mark paid'}</button></td></tr>)}</tbody></table></div> : <Empty>No provider-month amounts are available for this selection.</Empty>}
+        {visible.length ? <div className="table-scroll"><table><thead><tr><th>Month</th><th>Provider</th><th className="numeric">Amount due</th><th>Status</th><th>Paid on</th><th className="numeric">Amount recorded</th><th>Bank / M-Pesa reference</th><th>Action</th></tr></thead><tbody>{visible.map(row => { const status = row.paid ? 'paid' : row.dueCents === null ? 'unavailable' : 'pending'; return <tr key={rowKey(row.month, row.providerId)}><td>{new Date(`${row.month}-02T00:00:00`).toLocaleDateString('en-KE', { month: 'short', year: 'numeric' })}</td><td><strong>{row.provider}</strong></td><td className="numeric payout">{row.dueCents === null ? 'Unavailable' : money(row.dueCents)}</td><td><span className={`badge ${status === 'paid' ? 'green' : status === 'pending' ? 'amber' : 'neutral'}`}>{status === 'paid' ? 'Paid' : status === 'pending' ? 'Pending payment' : 'Amount unavailable'}</span></td><td>{row.paid?.paidAt ?? '—'}</td><td className="numeric">{row.paid ? money(row.paid.amountCents) : '—'}</td><td>{row.paid?.reference ?? '—'}</td><td>{status === 'unavailable' ? <span className="muted">Resolve amount first</span> : <button className="text-button" onClick={() => openPayment(row)}>{row.paid ? 'Edit record' : 'Mark paid'}</button>}</td></tr>; })}</tbody></table></div> : <Empty>No provider-month amounts are available for this selection.</Empty>}
       </>}
     </Panel>
     {editing && <Dialog title={editing.paid ? 'Update payment record' : 'Record payment made'} onClose={() => setEditing(null)}><form className="form-stack" onSubmit={savePayment}>
