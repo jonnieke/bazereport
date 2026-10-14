@@ -10,6 +10,9 @@ export function WorkspaceAccessManager() {
   const [role, setRole] = useState<'admin' | 'view_only'>('view_only');
   const [password, setPassword] = useState('');
   const [provisionAccount, setProvisionAccount] = useState(false);
+  const [removingEmail, setRemovingEmail] = useState('');
+  const [editingEmail, setEditingEmail] = useState('');
+  const [editingRole, setEditingRole] = useState<'admin' | 'view_only'>('view_only');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(async () => {
@@ -35,10 +38,42 @@ export function WorkspaceAccessManager() {
         if (error) throw error;
       }
       await refresh(); setEmail(''); setPassword(''); setProvisionAccount(false);
-      setMessage(provisionAccount ? 'Account is ready to sign in. Share the password with the user through your approved secure channel.' : 'Access role saved. This email is authorized, but the user account still needs to be created in Supabase Authentication.');
+      setMessage(provisionAccount ? 'Account is ready to sign in. Share the password with the user through your approved secure channel.' : 'Workspace access saved. The selected role applies to this email address.');
     } catch (error) { setMessage(error instanceof Error ? `Could not finish account setup. The access role may already be saved; check the account status before retrying. ${error.message}` : 'Could not finish account setup. The access role may already be saved; check the account status before retrying.'); }
     finally { setBusy(false); }
   }
 
-  return <div className="stack"><Panel title="Workspace access" eyebrow="ADMINISTRATION"><p className="panel-description">Provision administrators or view-only reviewers by work email. View-only accounts can read and export reports, but cannot change source data, provider details, revenue, or payment records. You can save access for an existing user, or create an account directly with a password so there is no invitation link to expire.</p><form className="form-stack" onSubmit={provision}><div className="inline-form"><label>Work email<input type="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com"/></label><label>Access role<select value={role} onChange={event => setRole(event.target.value as 'admin' | 'view_only')}><option value="view_only">View only</option><option value="admin">Administrator</option></select></label></div><label className="check-label"><input type="checkbox" checked={provisionAccount} onChange={event => setProvisionAccount(event.target.checked)}/>Create account now or set a new password for this account</label>{provisionAccount && <><label>Initial password<input type="password" required minLength={12} autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)}/></label><p className="muted">Use at least 12 characters. The account will be confirmed and able to sign in immediately. For an existing account, this replaces its current password. Share it with the user through your approved secure channel.</p></>}<button className="button primary" disabled={busy || (provisionAccount && password.length < 12)}>{busy ? 'Saving…' : provisionAccount ? 'Create account and save role' : 'Save access role'}</button></form>{message && <p role="status" className="panel-description">{message}</p>}</Panel><Panel title="Provisioned accounts" eyebrow={`${rows.length} email addresses`}><p className="panel-description">“Account needed” means this address has workspace access but no active Supabase account. Select “Create account now” above to create it directly with a password.</p>{rows.length ? <div className="table-scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Account</th></tr></thead><tbody>{rows.map(row => <tr key={row.member_email}><td>{row.member_email}</td><td>{row.access_role === 'admin' ? 'Administrator' : 'View only'}</td><td>{row.account_status === 'Invitation needed' ? 'Account needed' : row.account_status}</td></tr>)}</tbody></table></div> : <Empty>No access provisions yet.</Empty>}</Panel></div>;
+  async function removeAccess(row: AccessRow) {
+    if (!supabase || !window.confirm(`Remove ${row.member_email} from this Baze workspace? They will lose access to Baze, but their Supabase login will not be deleted.`)) return;
+    setBusy(true); setRemovingEmail(row.member_email); setMessage('');
+    try {
+      const { error } = await supabase.rpc('baze_remove_workspace_access', { workspace_id: workspaceId, member_email: row.member_email });
+      if (error) throw error;
+      await refresh();
+      if (email.trim().toLowerCase() === row.member_email) { setEmail(''); setPassword(''); setProvisionAccount(false); }
+      setMessage(`Removed ${row.member_email} from this workspace.`);
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not remove workspace access.'); }
+    finally { setBusy(false); setRemovingEmail(''); }
+  }
+
+  async function saveRole(row: AccessRow) {
+    if (!supabase) return;
+    if (row.access_role === 'admin' && editingRole === 'view_only' && !window.confirm(`Change ${row.member_email} from Administrator to View only? They will lose permission to edit workspace data and manage access.`)) return;
+    setBusy(true); setMessage('');
+    try {
+      const { error } = await supabase.rpc('baze_provision_workspace_access', { workspace_id: workspaceId, member_email: row.member_email, access_role: editingRole });
+      if (error) throw error;
+      await refresh(); setEditingEmail('');
+      setMessage(`Updated ${row.member_email} to ${editingRole === 'admin' ? 'Administrator' : 'View only'}.`);
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not update the role.'); }
+    finally { setBusy(false); }
+  }
+
+  function editRole(row: AccessRow) {
+    setEditingEmail(row.member_email);
+    setEditingRole(row.access_role);
+    setMessage('');
+  }
+
+  return <div className="stack"><Panel title="Workspace access" eyebrow="ADMINISTRATION"><p className="panel-description">Provision administrators or view-only reviewers by work email. View-only accounts can read and export reports, but cannot change source data, provider details, revenue, or payment records. You can save access for an existing user, or create an account directly with a password so there is no invitation link to expire.</p><form className="form-stack" onSubmit={provision}><div className="inline-form"><label>Work email<input type="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com"/></label><label>Access role<select value={role} onChange={event => setRole(event.target.value as 'admin' | 'view_only')}><option value="view_only">View only</option><option value="admin">Administrator</option></select></label></div><label className="check-label"><input type="checkbox" checked={provisionAccount} onChange={event => setProvisionAccount(event.target.checked)}/>Create account now or set a new password for this account</label>{provisionAccount && <><label>Initial password<input type="password" required minLength={12} autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)}/></label><p className="muted">Use at least 12 characters. The account will be confirmed and able to sign in immediately. For an existing account, this replaces its current password. Share it with the user through your approved secure channel.</p></>}<button className="button primary" disabled={busy || (provisionAccount && password.length < 12)}>{busy ? 'Saving…' : provisionAccount ? 'Create account and save role' : 'Save access role'}</button></form>{message && <p role="status" className="panel-description">{message}</p>}</Panel><Panel title="Provisioned accounts" eyebrow={`${rows.length} email addresses`}><p className="panel-description">“Account needed” means this email has Baze access provisioned but no Supabase login yet. Use the row actions to change someone’s Baze role or remove their workspace access. Removing access does not delete their Supabase login.</p>{rows.length ? <div className="table-scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Account</th><th>Actions</th></tr></thead><tbody>{rows.map(row => <tr key={row.member_email}><td>{row.member_email}</td><td>{editingEmail === row.member_email ? <select aria-label={`Role for ${row.member_email}`} value={editingRole} onChange={event => setEditingRole(event.target.value as 'admin' | 'view_only')}><option value="view_only">View only</option><option value="admin">Administrator</option></select> : row.access_role === 'admin' ? 'Administrator' : 'View only'}</td><td>{row.account_status === 'Invitation needed' ? 'Account needed' : row.account_status}</td><td><div className="inline-form">{editingEmail === row.member_email ? <><button type="button" className="button primary" disabled={busy} onClick={() => void saveRole(row)}>Save role</button><button type="button" className="button secondary" disabled={busy} onClick={() => setEditingEmail('')}>Cancel</button></> : <button type="button" className="button secondary" disabled={busy} onClick={() => editRole(row)}>Change role</button>}<button type="button" className="button danger" disabled={busy} onClick={() => void removeAccess(row)}>{removingEmail === row.member_email ? 'Removing…' : 'Remove access'}</button></div></td></tr>)}</tbody></table></div> : <Empty>No access provisions yet.</Empty>}</Panel></div>;
 }
