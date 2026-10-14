@@ -8,6 +8,8 @@ export function WorkspaceAccessManager() {
   const [rows, setRows] = useState<AccessRow[]>([]);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'admin' | 'view_only'>('view_only');
+  const [password, setPassword] = useState('');
+  const [provisionAccount, setProvisionAccount] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(async () => {
@@ -20,14 +22,23 @@ export function WorkspaceAccessManager() {
 
   async function provision(event: FormEvent) {
     event.preventDefault(); if (!supabase) return;
+    if (provisionAccount && !window.confirm(`Create or reset the password for ${email.trim()} as ${role === 'admin' ? 'Administrator' : 'View only'}? The account will be confirmed and can sign in immediately.`)) return;
     setBusy(true); setMessage('');
     try {
-      const { error } = await supabase.rpc('baze_provision_workspace_access', { workspace_id: workspaceId, member_email: email.trim(), access_role: role });
-      if (error) throw error;
-      await refresh(); setEmail(''); setMessage('Access role saved. If this account is not active yet, invite this email from Supabase Authentication.');
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save workspace access.'); }
+      if (provisionAccount) {
+        const { error: accountError } = await supabase.functions.invoke('baze-admin-provision-user', {
+          body: { email: email.trim(), password, access_role: role, workspace_id: workspaceId },
+        });
+        if (accountError) throw accountError;
+      } else {
+        const { error } = await supabase.rpc('baze_provision_workspace_access', { workspace_id: workspaceId, member_email: email.trim(), access_role: role });
+        if (error) throw error;
+      }
+      await refresh(); setEmail(''); setPassword(''); setProvisionAccount(false);
+      setMessage(provisionAccount ? 'Account is ready to sign in. Share the password with the user through your approved secure channel.' : 'Access role saved. This email is authorized, but the user account still needs to be created in Supabase Authentication.');
+    } catch (error) { setMessage(error instanceof Error ? `Could not finish account setup. The access role may already be saved; check the account status before retrying. ${error.message}` : 'Could not finish account setup. The access role may already be saved; check the account status before retrying.'); }
     finally { setBusy(false); }
   }
 
-  return <div className="stack"><Panel title="Workspace access" eyebrow="ADMINISTRATION"><p className="panel-description">Provision administrators or view-only reviewers by work email. View-only accounts can read and export reports, but cannot change source data, provider details, revenue, or payment records. Saving a role does not create an account or send an invitation.</p><form className="inline-form" onSubmit={provision}><label>Work email<input type="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com"/></label><label>Access role<select value={role} onChange={event => setRole(event.target.value as 'admin' | 'view_only')}><option value="view_only">View only</option><option value="admin">Administrator</option></select></label><button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save access'}</button></form>{message && <p role="status" className="panel-description">{message}</p>}</Panel><Panel title="Provisioned accounts" eyebrow={`${rows.length} email addresses`}><p className="panel-description">An active account is linked to this workspace. “Invitation needed” means this address is authorized but has not accepted a Supabase sign-in invite yet.</p>{rows.length ? <div className="table-scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Account</th></tr></thead><tbody>{rows.map(row => <tr key={row.member_email}><td>{row.member_email}</td><td>{row.access_role === 'admin' ? 'Administrator' : 'View only'}</td><td>{row.account_status}</td></tr>)}</tbody></table></div> : <Empty>No access provisions yet.</Empty>}</Panel></div>;
+  return <div className="stack"><Panel title="Workspace access" eyebrow="ADMINISTRATION"><p className="panel-description">Provision administrators or view-only reviewers by work email. View-only accounts can read and export reports, but cannot change source data, provider details, revenue, or payment records. You can save access for an existing user, or create an account directly with a password so there is no invitation link to expire.</p><form className="form-stack" onSubmit={provision}><div className="inline-form"><label>Work email<input type="email" required value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com"/></label><label>Access role<select value={role} onChange={event => setRole(event.target.value as 'admin' | 'view_only')}><option value="view_only">View only</option><option value="admin">Administrator</option></select></label></div><label className="check-label"><input type="checkbox" checked={provisionAccount} onChange={event => setProvisionAccount(event.target.checked)}/>Create account now or set a new password for this account</label>{provisionAccount && <><label>Initial password<input type="password" required minLength={12} autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)}/></label><p className="muted">Use at least 12 characters. The account will be confirmed and able to sign in immediately. For an existing account, this replaces its current password. Share it with the user through your approved secure channel.</p></>}<button className="button primary" disabled={busy || (provisionAccount && password.length < 12)}>{busy ? 'Saving…' : provisionAccount ? 'Create account and save role' : 'Save access role'}</button></form>{message && <p role="status" className="panel-description">{message}</p>}</Panel><Panel title="Provisioned accounts" eyebrow={`${rows.length} email addresses`}><p className="panel-description">“Account needed” means this address has workspace access but no active Supabase account. Select “Create account now” above to create it directly with a password.</p>{rows.length ? <div className="table-scroll"><table><thead><tr><th>Email</th><th>Role</th><th>Account</th></tr></thead><tbody>{rows.map(row => <tr key={row.member_email}><td>{row.member_email}</td><td>{row.access_role === 'admin' ? 'Administrator' : 'View only'}</td><td>{row.account_status === 'Invitation needed' ? 'Account needed' : row.account_status}</td></tr>)}</tbody></table></div> : <Empty>No access provisions yet.</Empty>}</Panel></div>;
 }
