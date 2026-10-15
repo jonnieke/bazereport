@@ -40,15 +40,17 @@ export type ResultsSortOption =
 export function MonthlyCloseChecklist({
   workspace,
   allocations,
+  historyMonths = [],
   onNavigate,
 }: {
   workspace: SettlementWorkspace;
   allocations: MonthAllocation[];
+  historyMonths?: string[];
   onNavigate: (step: MonthlyCloseStep) => void;
 }) {
   const allMonths = useMemo(
-    () => buildMonthlyCloseChecklist(workspace, allocations),
-    [workspace, allocations]
+    () => buildMonthlyCloseChecklist(workspace, allocations, PAYOUT_START_MONTH, historyMonths),
+    [workspace, allocations, historyMonths]
   );
 
   const [selectedMonth, setSelectedMonth] = useState<string>('all');

@@ -1321,6 +1321,7 @@ export default function SettlementApp() {
             <MonthlyCloseChecklist
               workspace={w}
               allocations={allResult.months.filter(m => m.month >= PAYOUT_START_MONTH)}
+              historyMonths={availableHistoryMonths.filter(m => m >= PAYOUT_START_MONTH)}
               onNavigate={step => {
                 setTab(step === 'payment' ? 'payments' : step);
                 setProviderId('');

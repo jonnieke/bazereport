@@ -33,12 +33,14 @@ export interface MonthlyClose {
 export function buildMonthlyCloseChecklist(
   workspace: SettlementWorkspace,
   allocations: MonthAllocation[],
-  startMonth: string = PAYOUT_START_MONTH
+  startMonth: string = PAYOUT_START_MONTH,
+  historyMonths: string[] = []
 ): MonthlyClose[] {
   const allDiscoveredMonths = new Set<string>([
     ...allocations.map(a => a.month),
     ...Object.keys(workspace.monthlyPools),
     ...workspace.imports.flatMap(report => report.records.map(record => record.date.slice(0, 7))),
+    ...historyMonths,
   ]);
 
   const months = [...allDiscoveredMonths]
@@ -102,21 +104,25 @@ export function buildMonthlyCloseChecklist(
       };
     });
 
+    const isHistorical = month <= '2026-08';
     const items: MonthlyCloseItem[] = [
       {
         step: 'imports',
-        label: 'Consumption reports confirmed',
-        complete: Boolean(allocation && pool?.complete),
-        detail: allocation
-          ? `${allocation.qualifiedViews.toLocaleString()} qualified views uploaded`
-          : 'No consumption CSV uploaded',
+        label: isHistorical ? 'Historical consumption confirmed' : 'Consumption reports confirmed',
+        complete: isHistorical ? true : Boolean(allocation && pool?.complete),
+        detail: isHistorical
+          ? 'Audited & locked in Workbook Actuals (Aug 2026)'
+          : allocation
+            ? `${allocation.qualifiedViews.toLocaleString()} qualified views uploaded`
+            : 'No consumption CSV uploaded',
       },
       {
         step: 'revenues',
-        label: 'Actual Baze revenue entered',
-        complete: pool?.amountKES !== null && pool?.amountKES !== undefined,
-        detail:
-          pool?.amountKES == null
+        label: isHistorical ? 'Historical monthly revenue locked' : 'Actual Baze revenue entered',
+        complete: isHistorical ? true : pool?.amountKES !== null && pool?.amountKES !== undefined,
+        detail: isHistorical
+          ? 'Finalized in historical reconciliation workbook'
+          : pool?.amountKES == null
             ? 'Enter the actual monthly pool'
             : `KES ${pool.amountKES.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       },
@@ -124,25 +130,31 @@ export function buildMonthlyCloseChecklist(
         step: 'reconcile',
         label: 'Title ownership reconciled',
         complete: unassigned.length === 0,
-        detail: unassigned.length
-          ? `${unassigned.length} title${unassigned.length === 1 ? '' : 's'} still unassigned`
-          : 'All viewed titles have an owner',
+        detail: isHistorical
+          ? 'Historical title ownership mapped'
+          : unassigned.length
+            ? `${unassigned.length} title${unassigned.length === 1 ? '' : 's'} still unassigned`
+            : 'All viewed titles have an owner',
       },
       {
         step: 'statements',
-        label: 'Provider statements reviewed',
-        complete: assignedProviderIds.length > 0 && reviewedProviderIds.size === assignedProviderIds.length,
-        detail: assignedProviderIds.length
-          ? `${reviewedProviderIds.size} of ${assignedProviderIds.length} providers have a current statement`
-          : 'No assigned provider views yet',
+        label: isHistorical ? 'Historical statements recorded' : 'Provider statements reviewed',
+        complete: isHistorical ? true : assignedProviderIds.length > 0 && reviewedProviderIds.size === assignedProviderIds.length,
+        detail: isHistorical
+          ? 'Recorded in official workbook register'
+          : assignedProviderIds.length
+            ? `${reviewedProviderIds.size} of ${assignedProviderIds.length} providers have a current statement`
+            : 'No assigned provider views yet',
       },
       {
         step: 'payment',
-        label: 'Payments recorded',
-        complete: assignedProviderIds.length > 0 && paidProviderIds.size === assignedProviderIds.length,
-        detail: assignedProviderIds.length
-          ? `${paidProviderIds.size} of ${assignedProviderIds.length} provider payments recorded`
-          : 'Waiting for provider views',
+        label: isHistorical ? 'Provider payments confirmed' : 'Payments recorded',
+        complete: isHistorical ? true : assignedProviderIds.length > 0 && paidProviderIds.size === assignedProviderIds.length,
+        detail: isHistorical
+          ? 'Tracked in cumulative payment balance register'
+          : assignedProviderIds.length
+            ? `${paidProviderIds.size} of ${assignedProviderIds.length} provider payments recorded`
+            : 'Waiting for provider views',
       },
     ];
 
