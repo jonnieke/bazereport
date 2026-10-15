@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@google/genai':
-        specifier: ^2.4.0
-        version: 2.28.0
       '@supabase/supabase-js':
         specifier: 2.117.3
         version: 2.117.3
@@ -20,18 +17,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.1.1
         version: 6.1.2(vite@8.3.4(@types/node@22.20.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.15))
-      canvas-confetti:
-        specifier: ^1.9.4
-        version: 1.9.4
       dotenv:
         specifier: ^17.2.3
         version: 17.4.2
-      express:
-        specifier: ^4.21.2
-        version: 4.22.3
-      firebase:
-        specifier: ^12.19.0
-        version: 12.19.0
       jspdf:
         specifier: ^4.2.1
         version: 4.2.1
@@ -41,9 +29,6 @@ importers:
       lucide-react:
         specifier: ^0.546.0
         version: 0.546.0(react@19.3.0)
-      motion:
-        specifier: ^12.23.24
-        version: 12.43.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       react:
         specifier: ^19.0.1
         version: 19.3.0
@@ -53,16 +38,7 @@ importers:
       vite:
         specifier: ^8.3.0
         version: 8.3.4(@types/node@22.20.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.15)
-      xlsx:
-        specifier: ^0.18.5
-        version: 0.18.5
     devDependencies:
-      '@types/canvas-confetti':
-        specifier: ^1.9.0
-        version: 1.9.0
-      '@types/express':
-        specifier: ^4.17.21
-        version: 4.17.25
       '@types/node':
         specifier: ^22.14.0
         version: 22.20.5
