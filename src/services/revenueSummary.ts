@@ -1,6 +1,6 @@
 import type { SettlementWorkspace } from '../types/settlement';
 import type { SummaryRow, WorkbookHistory } from './workbookHistory';
-import { calculateSettlement, titleKey } from './settlementEngine.ts';
+import { calculateSettlement, catalogWithDiscoveredTitles, titleKey } from './settlementEngine.ts';
 import { reportingPeriod } from './reportingPeriod.ts';
 
 export const ONFON_ID = 'provider-onfonmedia';
@@ -75,18 +75,49 @@ export function buildRevenueSummary(
     r => period.history && r.month <= '2026-08' && included(r.month)
   );
 
+  // Content ownership is consistent to the provider across all reporting months.
+  // We index the workspace catalog so any title assigned by the user spreads retroactively
+  // across all historical summary rows back to January 2026.
+  const catalog = catalogWithDiscoveredTitles(w);
+  const titleToProvider = new Map<string, { providerId: string | null; sharePct: number | null }>();
+  for (const title of catalog) {
+    for (const name of [title.name, ...title.aliases]) {
+      titleToProvider.set(titleKey(name), {
+        providerId: title.providerId,
+        sharePct: title.sharePct ?? null,
+      });
+    }
+  }
+
   for (const r of sourceRows) {
     const issues =
       r.grossCents === null || r.ownerCents === null || r.companyCents === null
         ? ['Some source amounts are unavailable']
         : [];
     if (r.dateNote) issues.push(r.dateNote);
-    if (r.ownContent) {
+
+    const catalogMatch = titleToProvider.get(titleKey(r.title));
+    const effectiveProviderId =
+      catalogMatch?.providerId !== undefined && catalogMatch.providerId !== null
+        ? catalogMatch.providerId
+        : r.providerId;
+
+    if (r.ownContent && (!effectiveProviderId || effectiveProviderId === companyId)) {
       add(companyId, r.month, r.grossCents, r.grossCents, 0, 'Workbook Summary actuals', issues);
     } else {
-      add(companyId, r.month, 0, 0, r.companyCents, 'Workbook Summary actuals', issues);
-      if (r.providerId) {
-        add(r.providerId, r.month, r.grossCents, r.ownerCents, r.companyCents, 'Workbook Summary actuals', issues);
+      let ownerCents = r.ownerCents;
+      let companyCents = r.companyCents;
+
+      if (effectiveProviderId && (ownerCents == null || ownerCents === 0) && r.grossCents != null && r.grossCents > 0) {
+        const providerObj = w.providers.find(p => p.id === effectiveProviderId);
+        const share = catalogMatch?.sharePct ?? providerObj?.sharePct ?? 60;
+        ownerCents = Math.round((r.grossCents * share) / 100);
+        companyCents = r.grossCents - ownerCents;
+      }
+
+      add(companyId, r.month, 0, 0, companyCents, 'Workbook Summary actuals', issues);
+      if (effectiveProviderId) {
+        add(effectiveProviderId, r.month, r.grossCents, ownerCents, companyCents, 'Workbook Summary actuals', issues);
       }
     }
   }

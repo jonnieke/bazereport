@@ -1,6 +1,6 @@
 import type { ProviderPaymentRecord, SettlementWorkspace } from '../types/settlement';
 import type { WorkbookHistory } from './workbookHistory';
-import { calculateSettlement } from './settlementEngine';
+import { calculateSettlement, catalogWithDiscoveredTitles, titleKey } from './settlementEngine';
 import { getMonthLastDay } from '../utils/dateUtils';
 
 /** Providers are only paid once their cumulative unpaid earnings reach this amount. */
@@ -51,7 +51,10 @@ export function outstandingForRow(row: PaymentRow): number | null {
 /** Builds one row per provider-month from workbook actuals (to Aug 2026) and uploads (Sep 2026+). */
 export function buildPaymentRows(workspace: SettlementWorkspace, history: WorkbookHistory): PaymentRow[] {
   const totals = new Map<string, { month: string; providerId: string; provider: string; payouts: (number | null)[] }>();
-  const providerNames = new Map(history.providers.map(provider => [provider.id, provider.name]));
+  const providerNames = new Map([
+    ...history.providers.map(provider => [provider.id, provider.name] as const),
+    ...workspace.providers.map(provider => [provider.id, provider.name] as const),
+  ]);
   const conflicts = new Map<string, Set<string>>();
 
   for (const conflict of history.summaryConflicts ?? []) {
@@ -61,16 +64,46 @@ export function buildPaymentRows(workspace: SettlementWorkspace, history: Workbo
     }
   }
 
+  // Content ownership is consistent to the provider across all reporting months.
+  // We index the workspace catalog so any title assigned by the user spreads retroactively
+  // across all historical summary rows back to January 2026.
+  const catalog = catalogWithDiscoveredTitles(workspace);
+  const titleToProvider = new Map<string, { providerId: string | null; sharePct: number | null }>();
+  for (const title of catalog) {
+    for (const name of [title.name, ...title.aliases]) {
+      titleToProvider.set(titleKey(name), {
+        providerId: title.providerId,
+        sharePct: title.sharePct ?? null,
+      });
+    }
+  }
+
   for (const item of history.summaryRows ?? []) {
-    if (!item.providerId || item.month > '2026-08') continue;
-    const key = paymentRowKey(item.month, item.providerId);
+    if (item.month > '2026-08') continue;
+    const catalogMatch = titleToProvider.get(titleKey(item.title));
+    const effectiveProviderId =
+      catalogMatch?.providerId !== undefined && catalogMatch.providerId !== null
+        ? catalogMatch.providerId
+        : item.providerId;
+
+    if (!effectiveProviderId) continue;
+
+    const key = paymentRowKey(item.month, effectiveProviderId);
     const entry = totals.get(key) ?? {
       month: item.month,
-      providerId: item.providerId,
-      provider: providerNames.get(item.providerId) ?? item.providerId,
+      providerId: effectiveProviderId,
+      provider: providerNames.get(effectiveProviderId) ?? effectiveProviderId,
       payouts: [],
     };
-    entry.payouts.push(conflicts.has(key) ? null : item.ownerCents);
+
+    let payout = item.ownerCents;
+    if ((payout == null || payout === 0) && item.grossCents != null && item.grossCents > 0) {
+      const providerObj = workspace.providers.find(p => p.id === effectiveProviderId);
+      const share = catalogMatch?.sharePct ?? providerObj?.sharePct ?? 60;
+      payout = Math.round((item.grossCents * share) / 100);
+    }
+
+    entry.payouts.push(conflicts.has(key) ? null : payout);
     totals.set(key, entry);
   }
 
@@ -78,7 +111,7 @@ export function buildPaymentRows(workspace: SettlementWorkspace, history: Workbo
     [
       ...workspace.imports.flatMap(report => report.records.map(record => record.date.slice(0, 7))),
       ...Object.keys(workspace.monthlyPools),
-    ].filter(month => month >= PAYOUT_START_MONTH)
+    ].filter(month => month >= '2026-09')
   );
 
   for (const month of uploadMonths) {

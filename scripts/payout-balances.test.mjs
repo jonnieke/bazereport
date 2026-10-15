@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPaymentRows,
   buildProviderBalances,
   outstandingForRow,
   PAYOUT_THRESHOLD_CENTS,
@@ -73,3 +74,34 @@ test('providers are independent, sorted by amount owed, and the threshold is con
   const custom = buildProviderBalances(rows, { thresholdCents: 10000 });
   assert.equal(custom.find(b => b.providerId === 'a').status, 'payable');
 });
+
+test('title assignment spreads back to history months in buildPaymentRows', () => {
+  const workspace = {
+    providers: [{ id: 'p1', name: 'Provider One', sharePct: 60 }],
+    titles: [{ id: 't1', name: 'My Series', providerId: 'p1', sharePct: 60, aliases: [] }],
+    imports: [],
+    monthlyPools: {},
+    payouts: {},
+  };
+  const history = {
+    providers: [],
+    summaryRows: [
+      { month: '2026-01', title: 'My Series', providerId: null, grossCents: 10000, ownerCents: 6000 },
+      { month: '2026-02', title: 'My Series', providerId: null, grossCents: 20000, ownerCents: 12000 },
+    ],
+    summaryConflicts: [],
+  };
+  const rows = buildPaymentRows(workspace, history);
+  assert.equal(rows.length, 2);
+  const jan = rows.find(r => r.month === '2026-01');
+  const feb = rows.find(r => r.month === '2026-02');
+  assert.equal(jan?.providerId, 'p1');
+  assert.equal(jan?.dueCents, 6000);
+  assert.equal(feb?.providerId, 'p1');
+  assert.equal(feb?.dueCents, 12000);
+
+  const [balance] = buildProviderBalances(rows);
+  assert.equal(balance.providerId, 'p1');
+  assert.equal(balance.outstandingCents, 18000);
+});
+

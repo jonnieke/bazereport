@@ -164,6 +164,7 @@ export default function SettlementApp() {
   const [removeImport, setRemoveImport] = useState<ImportedReport | null>(null);
   const [activeStatement, setActiveStatement] = useState<ProviderStatement | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
+  const [reconcileScope, setReconcileScope] = useState<'all' | 'period'>('all');
   const inputRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
   const saveQueue = useRef(Promise.resolve());
@@ -669,8 +670,8 @@ export default function SettlementApp() {
                     >
                       <Icon size={16} />
                       <span>{label}</span>
-                      {id === 'reconcile' && result.unassigned.length > 0 && (
-                        <span className="nav-count">{result.unassigned.length}</span>
+                      {id === 'reconcile' && (allResult?.unassigned.length ?? 0) > 0 && (
+                        <span className="nav-count">{allResult!.unassigned.length}</span>
                       )}
                     </button>
                   ))}
@@ -1225,34 +1226,65 @@ export default function SettlementApp() {
             </Panel>
           )}
 
-          {tab === 'reconcile' && (
-            <Panel
-              title="Titles awaiting provider assignment"
-              eyebrow="UNASSIGNED EARNINGS"
-              action={
-                <DownloadButton
-                  onClick={() =>
-                    downloadFile(`baze-unassigned-${startDate}-${endDate}.csv`, titleReportCsv(result.unassigned, startDate, endDate))
-                  }
-                >
-                  Export unassigned
-                </DownloadButton>
-              }
-            >
-              <p className="panel-description">
-                The source report's provider label is a distribution account, not proof of content ownership. Assign each title
-                to its owner, or match a spelling variant to an existing catalog title. Unassigned revenue stays in this queue
-                until resolved.
-              </p>
-              <TitleTable
-                rows={result.unassigned}
-                onProvider={canEdit ? assignTitle : undefined}
-                onAlias={canEdit ? matchAlias : undefined}
-                providers={sortedProviders}
-                catalog={catalog}
-              />
-            </Panel>
-          )}
+          {tab === 'reconcile' && (() => {
+            const unassignedRows = reconcileScope === 'all' ? (allResult?.unassigned ?? []) : (result?.unassigned ?? []);
+            const exportFilename =
+              reconcileScope === 'all'
+                ? `baze-unassigned-all-periods-from-${PAYOUT_START_MONTH}.csv`
+                : `baze-unassigned-${startDate}-${endDate}.csv`;
+            const exportStart = reconcileScope === 'all' ? `${PAYOUT_START_MONTH}-01` : startDate;
+            const exportEnd = reconcileScope === 'all' ? '' : endDate;
+
+            return (
+              <Panel
+                title="Titles awaiting provider assignment"
+                eyebrow="UNASSIGNED EARNINGS"
+                action={
+                  <DownloadButton
+                    onClick={() =>
+                      downloadFile(exportFilename, titleReportCsv(unassignedRows, exportStart, exportEnd))
+                    }
+                  >
+                    Export unassigned
+                  </DownloadButton>
+                }
+              >
+                <p className="panel-description">
+                  Content ownership is consistent to the provider across all reporting months. Once you assign a title to a
+                  provider, that reconciliation spreads through to every month back to January.
+                </p>
+
+                <div className="table-toolbar" style={{ flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '11px', fontWeight: 650, color: '#526959' }}>
+                    Reconciliation scope:
+                    <select
+                      value={reconcileScope}
+                      onChange={e => setReconcileScope(e.target.value as 'all' | 'period')}
+                      style={{ border: '1px solid #dce4dd', borderRadius: '6px', background: '#fff', padding: '6px 10px', fontSize: '11px', color: '#354b3b' }}
+                    >
+                      <option value="all">
+                        All reporting periods (Jan 2026 – Present · {allResult?.unassigned.length ?? 0} titles)
+                      </option>
+                      <option value="period">
+                        Selected period only ({startDate} to {endDate} · {result?.unassigned.length ?? 0} titles)
+                      </option>
+                    </select>
+                  </label>
+                  <span className="muted" style={{ fontSize: '10px' }}>
+                    {unassignedRows.length} title{unassignedRows.length === 1 ? '' : 's'} awaiting ownership
+                  </span>
+                </div>
+
+                <TitleTable
+                  rows={unassignedRows}
+                  onProvider={canEdit ? assignTitle : undefined}
+                  onAlias={canEdit ? matchAlias : undefined}
+                  providers={sortedProviders}
+                  catalog={catalog}
+                />
+              </Panel>
+            );
+          })()}
 
           {tab === 'catalog' && (
             <CatalogManager
