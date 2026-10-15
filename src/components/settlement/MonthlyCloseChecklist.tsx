@@ -19,6 +19,7 @@ import {
 import { Empty, Panel } from './WorkspaceUI';
 import { money } from '../../services/settlementEngine';
 import { formatDisplayMonth } from '../../utils/dateUtils';
+import { PAYOUT_START_MONTH } from '../../services/payoutBalances';
 
 const actionLabels: Record<MonthlyCloseStep, string> = {
   imports: 'Review reports',
