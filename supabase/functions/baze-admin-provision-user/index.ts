@@ -6,8 +6,9 @@ const allowedOrigins = new Set([
 ]);
 
 function isOriginAllowed(origin: string): boolean {
+  if (!origin) return true;
   if (allowedOrigins.has(origin)) return true;
-  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return true;
+  if (/^https:\/\/[a-z0-9-.]+\.vercel\.app$/i.test(origin)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
   return false;
 }
@@ -16,7 +17,7 @@ Deno.serve(async (request: Request) => {
   const origin = request.headers.get('origin') ?? '';
   if (!isOriginAllowed(origin)) return new Response('Origin not allowed', { status: 403 });
   const corsHeaders = {
-    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Origin': origin || '*',
     'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Vary': 'Origin',
