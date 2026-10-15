@@ -4,14 +4,14 @@ import { supabase, workspaceId } from './cloudClient';
 let revision: number | null = null;
 let blocked = false;
 let savedPayload = '';
-let accessRole: 'admin' | 'view_only' | null = null;
+let accessRole: 'admin' | 'editor' | 'view_only' | null = null;
 export async function loadCloudWorkspace(): Promise<SettlementWorkspace> {
   if (!supabase) throw new Error('Cloud configuration is incomplete.');
   const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user) throw new Error('Sign in is required to open this workspace.');
   const { data: membership, error: membershipError } = await supabase.from('baze_workspace_members')
     .select('role').eq('workspace_id', workspaceId).eq('user_id', user.id).single();
-  if (membershipError || (membership?.role !== 'admin' && membership?.role !== 'view_only')) {
+  if (membershipError || !['admin', 'editor', 'view_only'].includes(membership?.role ?? '')) {
     throw new Error('Workspace membership or access role could not be verified. Ask an administrator to provision your account.');
   }
   accessRole = membership.role;
@@ -21,7 +21,7 @@ export async function loadCloudWorkspace(): Promise<SettlementWorkspace> {
   return data.payload;
 }
 export async function saveCloudWorkspace(workspace: SettlementWorkspace): Promise<void> {
-  if (accessRole !== 'admin') throw new Error('This account has view-only access and cannot save changes.');
+  if (accessRole !== 'admin' && accessRole !== 'editor') throw new Error('This account has view-only access and cannot save changes.');
   if (!supabase || revision === null || blocked) throw new Error('Cloud saving is blocked. Back up unsaved work and reload before continuing.');
   validateWorkspace(workspace);
   const serialized = JSON.stringify(workspace);
@@ -37,6 +37,6 @@ export async function saveCloudWorkspace(workspace: SettlementWorkspace): Promis
   }
 }
 
-export function getCloudWorkspaceAccessRole(): 'admin' | 'view_only' | null {
+export function getCloudWorkspaceAccessRole(): 'admin' | 'editor' | 'view_only' | null {
   return accessRole;
 }

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-const tests = ['scripts/core.test.mjs'];
+const tests = ['scripts/core.test.mjs', 'scripts/utils.test.mjs', 'scripts/payout-balances.test.mjs'];
 if (existsSync('src/data/settlementSeed.json') && existsSync('src/data/workbookHistory.json')) {
   tests.push('scripts/settlement.test.mjs', 'scripts/workbook-history.test.mjs', 'scripts/provider-lifecycle.test.mjs', 'scripts/performance-analytics.test.mjs');
 } else {

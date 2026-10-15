@@ -54,3 +54,7 @@ Path('src/data/workbookHistory.json').write_text(json.dumps(history,ensure_ascii
 for month in ['2021-07','2026-06','2026-07','2026-08']:
  rs=[r for r in canonical if r['month']==month];adiel=[r for r in rs if r['providerId']=='provider-adiel']
  print(json.dumps({'month':month,'summaryRows':len(rs),'conflicts':sum(c['month']==month for c in conflicts),'grossCents':sum(r['grossCents'] or 0 for r in rs),'poolCents':list(set(r['poolCents'] for r in rs)),'adielOwnerCents':sum(r['ownerCents'] or 0 for r in adiel),'onfonOwnCents':sum(r['grossCents'] or 0 for r in rs if r['ownContent']),'onfonCompanyCents':sum(r['companyCents'] or 0 for r in rs if not r['ownContent'])}))
+# Month selectors must include months that only the Summary sheet covers (no provider worksheet).
+# history['months'] keeps its meaning: months that have provider worksheet sections.
+months=sorted(set(history['months'])|{r['month'] for r in canonical if r['month']<='2026-08'})
+Path('src/data/workbookHistoryMonths.json').write_text(json.dumps(months),encoding='utf-8')

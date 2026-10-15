@@ -34,7 +34,7 @@ Deno.serve(async (request: Request) => {
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) throw new Error('Enter a valid work email address.');
     if (typeof password !== 'string' || password.length < 12) throw new Error('Use a password with at least 12 characters.');
-    if (access_role !== 'admin' && access_role !== 'view_only') throw new Error('Choose Administrator or View only access.');
+    if (access_role !== 'admin' && access_role !== 'editor' && access_role !== 'view_only') throw new Error('Choose Administrator, Editor, or View only access.');
     if (typeof workspace_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(workspace_id)) throw new Error('Workspace could not be verified.');
 
     const userClient = createClient(url, publishableKey, {

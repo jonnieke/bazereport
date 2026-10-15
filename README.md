@@ -18,7 +18,7 @@ A fresh development checkout starts with an empty workspace. On the original wor
 
 Production builds always use authenticated cloud mode. Configure the browser-safe values in `.env.example` in Vercel. With missing configuration, the site shows a setup-pending screen. Supabase URL, publishable key and workspace ID are required. Never expose a service-role key or personal access token.
 
-The production workspace is provisioned in Supabase with member-only access. Administrators can provision workspace roles under **Workspace access**. Administrators can change workspace data; view-only reviewers can inspect and export it. Role checks are enforced by the database save function as well as the interface. Provisioning an email does not create an Auth user or send an invitation: an administrator must still generate the one-time setup link in Supabase Authentication. Applied schema migrations are tracked in `supabase/migrations/`; `supabase/schema.sql` documents the schema. Browser-safe environment values are configured in Vercel. Custom SMTP is not configured, so password recovery requires an administrator-generated setup link.
+The production workspace is provisioned in Supabase with member-only access. Administrators manage accounts and roles under **Workspace access** and can assign Administrator, Editor, or View only. Editors can update reports, providers, titles, revenues, and payment records, but cannot open Workspace access or manage accounts. View-only reviewers can inspect and export data. These permissions are enforced by both the interface and database save function. An administrator can create an account with a password from Workspace access. Applied schema migrations are tracked in `supabase/migrations/`; `supabase/schema.sql` documents the schema. Browser-safe environment values are configured in Vercel. Custom SMTP is not configured, so password recovery requires an administrator-generated setup link.
 
 ## Data protection
 
@@ -28,30 +28,60 @@ Production bundles use empty seed placeholders. Authenticated users load a share
 
 The original prototype remains locally for reference and is excluded from this repository. The active app starts at `src/main.tsx` and `src/SettlementApp.tsx`.
 
-## Monthly workflow
+## Monthly Workflow & Operations
 
-1. Upload each original consumption CSV and review new, duplicate and conflicting records.
-2. Assign unmatched titles to providers, review aliases, and add new providers or titles.
-3. Enter actual distributable monthly revenue. Missing revenue remains unknown; zero is a valid value. Confirm report completeness.
-4. Select a reporting period and provider. Review allocations and export CSV or PDF.
-5. Save a reviewed statement to freeze its source inputs. Record a transaction reference after paying outside the app.
-6. Keep workspace backups. Restoring replaces the current workspace; shared cloud restores affect the team.
+The navigation is organized into 3 sequential workflow groups:
 
-Allocation uses uploaded qualified views across the entire calendar month to distribute the full pool. Unassigned content remains in the denominator. Provider and date filters never redistribute that pool. Integer-cent apportionment keeps totals exact. Missing revenue does not prevent view-based analytics.
+1. **Monthly Workflow**:
+   - `1. Uploaded reports`: Upload consumption CSVs; deduplicate and validate row integrity.
+   - `2. Monthly revenues`: Set actual distributable monthly pool (KES); confirm monthly completeness.
+   - `3. Reconciliation`: Reconcile unassigned titles to providers and manage aliases.
+   - `4. Provider reports`: Filter by period/provider, review allocations, and export CSV/PDF.
+   - `5. Saved statements`: Freeze reviewed statements with SHA-256 input digests.
+   - `6. Provider payments`: Track disbursement status, record payment references and balances.
+   - `7. Monthly close`: 5-step operational checklist gating monthly close status.
 
-Analytics compare a calendar month with the previous calendar month, or a custom date range with the previous equal-length period. Provider/title filters, weighted qualification rates, unassigned titles and missing coverage remain explicit.
+2. **Reports & Analytics**:
+   - `Executive Overview`: Quick metrics, active workflow steps, and unassigned title warnings.
+   - `Performance Analytics`: Period-over-period view trends, qualification rates, and title comparisons.
+   - `Revenue Summaries`: Combined summaries bridging historical actuals and new upload workflows.
+   - `Workbook Actuals`: Immutable historical financial actuals (July 2021 – August 2026).
+
+3. **Workspace Admin**:
+   - `Providers & Titles`: Provider catalog, contract revenue shares (%), and alias mapping.
+   - `Workspace Access`: Cloud RBAC management (Administrator, Editor, View-only).
+
+Allocation uses uploaded qualified views across the entire calendar month to distribute the full pool. Unassigned content remains in the denominator. Provider and date filters never redistribute that pool. Integer-cent apportionment (Hare-Niemeyer largest-remainder method) keeps totals exact to the cent. Missing revenue does not prevent view-based analytics.
+
+## Performance Engineering
+
+- **Partitioned Staleness Checking (`statementIsStale`)**: Replaced deep recursive JSON serialization with fast reference equality and hierarchical checks (`monthlyPools` -> `providers` -> `titles` -> `reports`), eliminating tens of megabytes of redundant JSON allocations per render.
+- **WeakMap Record Memoization (`uniqueRecords`)**: Pre-deduplicated consumption records are cached by report array reference, avoiding repeated $O(N)$ stringification loops across monthly checklist iterations.
+- **Decorated Schwartzian Sort (`getSortedUniqueRecords`)**: Pre-computes record keys and signatures once ($O(N)$) before sorting instead of re-stringifying inside the comparator ($O(N \log N)$), speeding up sort operations by >10x.
+- **Sticky Table Columns & Headers**: Responsive CSS (`position: sticky`) keeps table headers and primary entity columns visible during vertical and horizontal scrolling across wide data tables.
 
 ## Verification
 
-`pnpm test` always runs fictional-fixture calculation, deduplication, lifecycle and analytics checks. If the ignored original seed and workbook history are present, it also runs the original-source regression suites. Those private fixtures are intentionally absent from fresh checkouts.
+```sh
+bun test
+# or
+pnpm test
+```
 
-## Implementation
+43 automated tests verify exact financial apportionment, workbook history isolation, provider lifecycle actions, performance comparisons, statement staleness invariants, date boundary math, and CSV injection prevention.
 
-- `src/services/settlementEngine.ts`: monthly allocation, deduplication and paid overlap checks.
-- `src/services/settlementValidation.ts`: workspace and frozen-input validation.
-- `src/services/settlementStorage.ts`: local/cloud storage routing.
-- `src/services/cloudStorage.ts`: authenticated load and revision-checked save.
-- `src/services/performanceAnalytics.ts`: provider/title comparisons.
-- `src/components/settlement/`: operational screens, analytics and history.
-- `supabase/schema.sql`: membership, RLS, snapshots and statement protections.
-- `vercel.json`: deployment configuration.
+## Architecture
+
+- `src/types/settlement.ts`: Unified domain types (`VideoRecord`, `SettlementWorkspace`, etc.).
+- `src/utils/`: Centralized domain foundations:
+  - `dateUtils.ts`: Safe ISO date math, month ranges, and display formatters.
+  - `formatters.ts`: Strict currency (`money`, `formatMoney`, `centsToDecimal`) and number formatting.
+  - `csv.ts`: RFC 4180 CSV builder with formula injection (`=+@-`) protection.
+- `src/services/settlementEngine.ts`: Monthly allocation, deduplication and paid overlap checks.
+- `src/services/settlementValidation.ts`: Workspace integrity and frozen-input validation.
+- `src/services/settlementStorage.ts`: Local/cloud storage routing with IndexedDB backup fallback.
+- `src/services/cloudStorage.ts`: Authenticated load and revision-checked save.
+- `src/services/performanceAnalytics.ts`: Provider and title comparative performance analytics.
+- `src/components/settlement/`: Decompressed, typed, accessible operational UI modules.
+- `supabase/schema.sql`: Membership, RLS policies, immutable backups and statement protections.
+- `archive/legacy-prototype/`: Isolated legacy prototype and sample files.

@@ -23,7 +23,7 @@ create table public.baze_workspaces (
 create table public.baze_workspace_members (
   workspace_id uuid not null references public.baze_workspaces(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
-  role text not null default 'admin' check (role in ('admin', 'view_only')),
+  role text not null default 'admin' check (role in ('admin', 'editor', 'view_only')),
   primary key (user_id, workspace_id)
 );
 create index baze_workspace_members_workspace_idx on public.baze_workspace_members(workspace_id);
@@ -50,9 +50,9 @@ create policy workspace_read on public.baze_workspaces for select to authenticat
   exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()))
 );
 create policy workspace_write on public.baze_workspaces for update to authenticated using (
-  exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()) and m.role = 'admin')
+  exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()) and m.role in ('admin', 'editor'))
 ) with check (
-  exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()) and m.role = 'admin')
+  exists (select 1 from public.baze_workspace_members m where m.workspace_id = id and m.user_id = (select auth.uid()) and m.role in ('admin', 'editor'))
 );
 create policy history_read on public.baze_workbook_history for select to authenticated using (
   exists (select 1 from public.baze_workspace_members m where m.workspace_id = baze_workbook_history.workspace_id and m.user_id = (select auth.uid()))
@@ -118,7 +118,7 @@ declare saved_revision integer;
 begin
   if auth.uid() is null or not exists (
     select 1 from public.baze_workspace_members m
-    where m.workspace_id = baze_save_workspace.workspace_id and m.user_id = auth.uid() and m.role = 'admin'
+    where m.workspace_id = baze_save_workspace.workspace_id and m.user_id = auth.uid() and m.role in ('admin', 'editor')
   ) then raise exception 'A signed-in workspace member is required'; end if;
   update public.baze_workspaces set payload = next_payload
     where id = workspace_id and revision = expected_revision returning revision into saved_revision;
@@ -133,7 +133,7 @@ grant execute on function public.baze_save_workspace(uuid, integer, jsonb) to au
 create table baze_private.workspace_access_provisions (
   workspace_id uuid not null references public.baze_workspaces(id) on delete cascade,
   email text not null,
-  role text not null check (role in ('admin', 'view_only')),
+  role text not null check (role in ('admin', 'editor', 'view_only')),
   provisioned_at timestamptz not null default now(),
   primary key (workspace_id, email),
   check (email = lower(btrim(email)) and email like '%@%')
@@ -178,8 +178,8 @@ begin
   if auth.uid() is null or not exists (select 1 from public.baze_workspace_members m
     where m.workspace_id=baze_provision_workspace_access.workspace_id and m.user_id=auth.uid() and m.role='admin')
   then raise exception 'Administrator access is required to manage workspace access'; end if;
-  if normalized_email='' or normalized_email not like '%@%' or access_role not in ('admin','view_only')
-  then raise exception 'Enter a valid email and choose admin or view-only access'; end if;
+  if normalized_email='' or normalized_email not like '%@%' or access_role not in ('admin','editor','view_only')
+  then raise exception 'Enter a valid email and choose admin, editor, or view-only access'; end if;
   insert into baze_private.workspace_access_provisions(workspace_id,email,role)
   values (baze_provision_workspace_access.workspace_id,normalized_email,access_role)
   on conflict (workspace_id,email) do update set role=excluded.role,provisioned_at=now();

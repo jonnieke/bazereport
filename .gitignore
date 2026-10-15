@@ -21,17 +21,8 @@ src/data/workbookHistory.json
 src/data/workbookHistoryMonths.json
 scripts/audit-results.json
 scripts/audit-checks.mjs
-# Original prototype retained locally; active entry point uses SettlementApp.
-src/App.tsx
-src/data/sampleCsv.ts
-src/components/*.tsx
-src/services/analyticsEngine.ts
-src/services/excelParser.ts
-src/services/firebaseAuth.ts
-src/services/googleCalendar.ts
-src/services/googleSheets.ts
-src/services/pdfReport.ts
-src/services/predictiveEngine.ts
-firebase-applet-config.json
+archive/
 metadata.json
 bun.lock
+bunfig.toml
+

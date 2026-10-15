@@ -1,4 +1,5 @@
-import type { VideoRecord } from '../types/analytics';
+import type { VideoRecord } from '../types/settlement';
+import { generateCsvText } from '../utils/csv';
 
 /**
  * Robust CSV parser that handles quotes, escaped quotes, and commas within fields
@@ -222,29 +223,20 @@ export function exportRecordsToCsv(records: VideoRecord[]): string {
     'Engagement Rate (%)',
   ];
 
-  const escapeCell = (val: string | number) => {
-    const str = String(val ?? '');
-    const safe = typeof val === 'string' && /^[\s]*[=+@-]/.test(str) ? `'${str}` : str;
-    if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
-      return `"${safe.replace(/"/g, '""')}"`;
-    }
-    return safe;
-  };
-
   const rows = records.map((r) => [
-    escapeCell(r.date),
-    escapeCell(r.provider),
-    escapeCell(r.type),
-    escapeCell(r.content),
-    escapeCell(r.payType),
-    escapeCell(r.episodeTitle),
+    r.date,
+    r.provider,
+    r.type,
+    r.content,
+    r.payType,
+    r.episodeTitle,
     r.totalViews,
     r.qualifiedViews,
     r.belowThreshold,
     r.avgDuration,
     r.maxDuration,
     r.engagementRate,
-  ].join(','));
+  ]);
 
-  return [headers.join(','), ...rows].join('\n');
+  return generateCsvText([headers, ...rows]);
 }
