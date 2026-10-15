@@ -2,6 +2,7 @@ import type { MonthAllocation, SettlementWorkspace } from '../types/settlement';
 import { calculateSettlement } from './settlementEngine';
 import { statementIsStale } from './settlementValidation';
 import { getMonthDateRange as monthDates } from '../utils/dateUtils';
+import { PAYOUT_START_MONTH } from './payoutBalances';
 
 export type MonthlyCloseStep = 'imports' | 'revenues' | 'reconcile' | 'statements' | 'payment';
 
@@ -31,12 +32,17 @@ export interface MonthlyClose {
 
 export function buildMonthlyCloseChecklist(
   workspace: SettlementWorkspace,
-  allocations: MonthAllocation[]
+  allocations: MonthAllocation[],
+  startMonth: string = PAYOUT_START_MONTH
 ): MonthlyClose[] {
-  const months = [
-    ...new Set([...allocations.map(a => a.month), ...Object.keys(workspace.monthlyPools)]),
-  ]
-    .filter(m => m >= '2026-09')
+  const allDiscoveredMonths = new Set<string>([
+    ...allocations.map(a => a.month),
+    ...Object.keys(workspace.monthlyPools),
+    ...workspace.imports.flatMap(report => report.records.map(record => record.date.slice(0, 7))),
+  ]);
+
+  const months = [...allDiscoveredMonths]
+    .filter(m => /^\d{4}-\d{2}$/.test(m) && (!startMonth || m >= startMonth))
     .sort((a, b) => b.localeCompare(a));
 
   return months.map(month => {

@@ -52,6 +52,7 @@ import { CatalogManager } from './components/settlement/CatalogManager';
 import { RevenueManager } from './components/settlement/RevenueManager';
 import { MonthlyCloseChecklist } from './components/settlement/MonthlyCloseChecklist';
 import { ProviderPaymentTracker } from './components/settlement/ProviderPaymentTracker';
+import { PAYOUT_START_MONTH } from './services/payoutBalances';
 import { WorkspaceAccessManager } from './components/settlement/WorkspaceAccessManager';
 import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
 import { formatDisplayMonth, getMonthDateRange, getMonthLastDay, isValidMonthKey } from './utils/dateUtils';
@@ -576,7 +577,7 @@ export default function SettlementApp() {
   const reconciliationRequests = [
     ...new Set([...Object.keys(w.monthlyPools), ...allResult.months.map(m => m.month)]),
   ]
-    .filter(month => month >= '2026-09')
+    .filter(month => month >= PAYOUT_START_MONTH)
     .sort()
     .flatMap(month => {
       const allocation = allResult.months.find(m => m.month === month);
@@ -1273,8 +1274,8 @@ export default function SettlementApp() {
               </p>
               <RevenueManager
                 readOnly={!canEdit}
-                months={allResult.months.filter(m => m.month >= '2026-09')}
-                pools={Object.fromEntries(Object.entries(w.monthlyPools).filter(([m]) => m >= '2026-09'))}
+                months={allResult.months.filter(m => m.month >= PAYOUT_START_MONTH)}
+                pools={Object.fromEntries(Object.entries(w.monthlyPools).filter(([m]) => m >= PAYOUT_START_MONTH))}
                 onSave={savePool}
               />
             </>
@@ -1283,7 +1284,7 @@ export default function SettlementApp() {
           {tab === 'close' && (
             <MonthlyCloseChecklist
               workspace={w}
-              allocations={allResult.months.filter(m => m.month >= '2026-09')}
+              allocations={allResult.months.filter(m => m.month >= PAYOUT_START_MONTH)}
               onNavigate={step => {
                 setTab(step === 'payment' ? 'payments' : step);
                 setProviderId('');

@@ -2,6 +2,7 @@ import { useState, useEffect, type FormEvent } from 'react';
 import type { MonthAllocation, MonthlyPool } from '../../types/settlement';
 import { money } from '../../services/settlementEngine';
 import { formatDisplayMonth } from '../../utils/dateUtils';
+import { PAYOUT_START_MONTH } from '../../services/payoutBalances';
 import { Panel } from './WorkspaceUI';
 
 function MonthEditor({
@@ -154,7 +155,7 @@ export function RevenueManager({
 
   const handleAddMonth = (e: FormEvent) => {
     e.preventDefault();
-    if (newMonth >= '2026-09' && !pools[newMonth]) {
+    if (newMonth >= PAYOUT_START_MONTH && !pools[newMonth]) {
       onSave(newMonth, {
         amountKES: null,
         controlViews: null,
@@ -180,7 +181,7 @@ export function RevenueManager({
             <input
               required
               type="month"
-              min="2026-09"
+              min={PAYOUT_START_MONTH}
               value={newMonth}
               onChange={(e) => setNewMonth(e.target.value)}
             />

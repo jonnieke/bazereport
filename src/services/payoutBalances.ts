@@ -78,7 +78,7 @@ export function buildPaymentRows(workspace: SettlementWorkspace, history: Workbo
     [
       ...workspace.imports.flatMap(report => report.records.map(record => record.date.slice(0, 7))),
       ...Object.keys(workspace.monthlyPools),
-    ].filter(month => month >= '2026-09')
+    ].filter(month => month >= PAYOUT_START_MONTH)
   );
 
   for (const month of uploadMonths) {
