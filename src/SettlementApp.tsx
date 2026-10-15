@@ -981,6 +981,10 @@ export default function SettlementApp() {
                 endDate={endDate}
                 providerId={providerId}
                 onProvider={setProviderId}
+                onDateRangeChange={(s, e) => {
+                  setStartDate(s);
+                  setEndDate(e);
+                }}
               />
             </Suspense>
           )}
