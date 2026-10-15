@@ -56,7 +56,7 @@ export function WorkspaceAccessManager() {
 
     try {
       if (provisionAccount) {
-        const { error: accountError } = await supabase.functions.invoke('baze-admin-provision-user', {
+        const { data: invokeData, error: accountError } = await supabase.functions.invoke('baze-admin-provision-user', {
           body: {
             email: email.trim(),
             password,
@@ -64,7 +64,20 @@ export function WorkspaceAccessManager() {
             workspace_id: workspaceId,
           },
         });
-        if (accountError) throw accountError;
+        if (accountError) {
+          let detail = accountError.message;
+          try {
+            if ('context' in accountError && (accountError as { context?: unknown }).context instanceof Response) {
+              const body = await ((accountError as { context: Response }).context).json();
+              if (body?.error) detail = body.error;
+            } else if (invokeData?.error) {
+              detail = invokeData.error;
+            }
+          } catch {
+            // retain fallback message
+          }
+          throw new Error(detail);
+        }
       } else {
         const { error } = await supabase.rpc('baze_provision_workspace_access', {
           workspace_id: workspaceId,
@@ -84,11 +97,7 @@ export function WorkspaceAccessManager() {
           : 'Workspace access saved. The selected role applies to this email address.'
       );
     } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? `Could not finish account setup. The access role may already be saved; check the account status before retrying. ${error.message}`
-          : 'Could not finish account setup. The access role may already be saved; check the account status before retrying.'
-      );
+      setMessage(error instanceof Error ? error.message : 'Could not finish account setup.');
     } finally {
       setBusy(false);
     }
@@ -172,6 +181,24 @@ export function WorkspaceAccessManager() {
 
   return (
     <div className="stack">
+      {message && (
+        <div
+          className={`alert ${
+            message.toLowerCase().includes('could not') ||
+            message.toLowerCase().includes('error') ||
+            message.toLowerCase().includes('failed') ||
+            message.toLowerCase().includes('required')
+              ? 'error'
+              : 'success'
+          }`}
+          role="status"
+        >
+          <span>{message}</span>
+          <button type="button" className="text-button" onClick={() => setMessage('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
       <Panel title="Workspace access" eyebrow="ADMINISTRATION">
         <p className="panel-description">
           Administrators can manage accounts and roles. Editors can update reports, providers,

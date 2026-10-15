@@ -3,13 +3,18 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.117.3';
 const allowedOrigins = new Set([
   'https://bazereport.app',
   'https://www.bazereport.app',
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
 ]);
+
+function isOriginAllowed(origin: string): boolean {
+  if (allowedOrigins.has(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  return false;
+}
 
 Deno.serve(async (request: Request) => {
   const origin = request.headers.get('origin') ?? '';
-  if (!allowedOrigins.has(origin)) return new Response('Origin not allowed', { status: 403 });
+  if (!isOriginAllowed(origin)) return new Response('Origin not allowed', { status: 403 });
   const corsHeaders = {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
