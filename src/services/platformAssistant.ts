@@ -960,8 +960,8 @@ function buildGeminiSystemPrompt(workspace: SettlementWorkspace, currentTab: Ass
 
   const pools = Object.entries(workspace.monthlyPools).map(([month, pool]) => ({
     month,
-    poolKES: (pool.revenueCents ?? 0) / 100,
-    complete: !!pool.reportsComplete,
+    poolKES: pool.amountKES ?? 0,
+    complete: !!pool.complete,
   }));
 
   return `You are the Baze Platform Navigator & AI Analyst for Baze Video Analytics & Revenue Share Dashboard.
