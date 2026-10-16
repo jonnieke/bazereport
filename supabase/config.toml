@@ -7,6 +7,9 @@ project_id = "baze-video-analytics-revenue-share-dashb"
 [functions.baze-admin-provision-user]
 verify_jwt = true
 
+[functions.baze-ai-assistant]
+verify_jwt = false
+
 [api]
 enabled = true
 # Port to use for the API URL.

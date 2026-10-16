@@ -141,6 +141,39 @@
   background: rgba(255, 255, 255, 0.22);
 }
 
+.baze-gemini-key-bar {
+  display: flex;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  padding: 7px 9px;
+  border-radius: 8px;
+}
+
+.baze-gemini-key-bar input {
+  flex: 1;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 11px;
+  padding: 6px 9px;
+  border-radius: 6px;
+}
+
+.baze-gemini-key-bar input::placeholder {
+  color: #b4cec3;
+}
+
+.baze-gemini-save-btn {
+  border: 0;
+  background: #c9ef7a;
+  color: #102e28;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 6px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
 /* Mode Switcher Tabs inside Assistant */
 .baze-assistant-modes {
   display: grid;

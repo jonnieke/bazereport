@@ -34,6 +34,7 @@ export interface AssistantReply {
   bullets?: string[];
   tip?: string;
   actions: AssistantAction[];
+  aiModel?: string;
 }
 
 export interface PlatformFeatureItem {
@@ -878,5 +879,270 @@ export function answerAssistantQuery(
           { label: 'Open Performance Analytics →', tab: 'analytics' },
           { label: 'Open Provider Payments →', tab: 'payments' },
         ],
+    aiModel: 'Workspace Engine',
   };
 }
+
+const GEMINI_KEY_STORAGE = 'baze_gemini_api_key';
+
+export function getStoredGeminiKey(): string {
+  try {
+    const envKey = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GEMINI_API_KEY;
+    if (envKey && envKey.trim()) return envKey.trim();
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return (window.localStorage.getItem(GEMINI_KEY_STORAGE) ?? '').trim();
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return '';
+}
+
+export function setStoredGeminiKey(key: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const cleaned = key.trim();
+      if (cleaned) {
+        window.localStorage.setItem(GEMINI_KEY_STORAGE, cleaned);
+      } else {
+        window.localStorage.removeItem(GEMINI_KEY_STORAGE);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function hasGeminiKey(): boolean {
+  return getStoredGeminiKey().length > 10;
+}
+
+const VALID_TABS = new Set<AssistantTabId>([
+  'overview',
+  'imports',
+  'revenues',
+  'reconcile',
+  'reports',
+  'statements',
+  'payments',
+  'close',
+  'analytics',
+  'summaries',
+  'history',
+  'catalog',
+  'access',
+]);
+
+function buildGeminiSystemPrompt(workspace: SettlementWorkspace, currentTab: AssistantTabId): string {
+  const activeProviders = workspace.providers.filter(p => !p.deletedAt);
+  const catalog = catalogWithDiscoveredTitles(workspace);
+  const assignedCount = catalog.filter(t => !!t.providerId).length;
+  const allCalc = calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' });
+  const topTitles = [...allCalc.rows]
+    .sort((a, b) => b.qualifiedViews - a.qualifiedViews)
+    .slice(0, 12)
+    .map(r => ({
+      title: r.title,
+      provider: r.provider,
+      providerId: r.providerId,
+      qualifiedViews: r.qualifiedViews,
+      totalViews: r.totalViews,
+      sharePct: r.sharePct,
+      payoutKES: r.payoutCents != null ? Number((r.payoutCents / 100).toFixed(2)) : null,
+    }));
+
+  const providerSummary = activeProviders.slice(0, 25).map(p => ({
+    id: p.id,
+    name: p.name,
+    sharePct: p.sharePct,
+    titlesCount: catalog.filter(t => t.providerId === p.id).length,
+  }));
+
+  const pools = Object.entries(workspace.monthlyPools).map(([month, pool]) => ({
+    month,
+    poolKES: (pool.revenueCents ?? 0) / 100,
+    complete: !!pool.reportsComplete,
+  }));
+
+  return `You are the Baze Platform Navigator & AI Analyst for Baze Video Analytics & Revenue Share Dashboard.
+Your job is to guide users (including first-time users) through all features of the platform, answer questions using LIVE workspace data below, and provide clickable navigation actions.
+
+LIVE WORKSPACE SNAPSHOT:
+- Current Screen user is viewing: ${currentTab} (${PAGE_GUIDES[currentTab]?.title})
+- Active Providers (${activeProviders.length}): ${JSON.stringify(providerSummary)}
+- Catalog Titles: ${catalog.length} total (${assignedCount} assigned to providers, ${allCalc.unassigned.length} unassigned in uploaded reports)
+- Unassigned Titles Sample: ${JSON.stringify(allCalc.unassigned.slice(0, 8).map(u => u.title))}
+- Top Titles by Qualified Views: ${JSON.stringify(topTitles)}
+- Uploaded CSV Reports Count: ${workspace.imports.length}
+- Configured Monthly Revenue Pools: ${JSON.stringify(pools)}
+- Saved Statements Count: ${workspace.statements.length}
+- Payout Rules: Minimum payout threshold is KES ${(PAYOUT_THRESHOLD_CENTS / 100).toLocaleString()} cumulative unpaid from ${PAYOUT_START_MONTH} (January 2026) onward. Content ownership assigned to a provider applies consistently across all months back to January 2026 (both Workbook Actuals Jul 2021–Aug 2026 and Uploaded CSVs Sep 2026+).
+
+AVAILABLE PLATFORM SCREENS (use exact 'tab' IDs in actions):
+- "overview": Workspace Overview
+- "imports": 1. Uploaded Consumption Reports (upload CSVs)
+- "revenues": 2. Monthly Revenue Pools (enter KES pool)
+- "reconcile": 3. Content Ownership Reconciliation (assign unassigned titles)
+- "reports": 4. Provider Performance & Statements (itemized earnings, save statement, export CSV)
+- "statements": 5. Saved Statements Register (frozen statements, download PDF)
+- "payments": 6. Provider Payment Tracker (KES 1,000 threshold, mark months Paid/Unpaid)
+- "close": 7. Monthly Close Checklist (5-step governance checklist, sort High-to-Low/Alphabetical)
+- "analytics": Performance Analytics & Creator Advisory (Movies vs Series vs Shorts, Provider Tracking, Episode Funnels, Advisory Playbook)
+- "summaries": Monthly Revenue Summaries
+- "history": Recorded Workbook Actuals (Jul 2021 – Aug 2026)
+- "catalog": Manage Providers & Titles Catalog (add providers, share %, aliases)
+- "access": Workspace Access & Team Roles (Admin, Editor, View only)
+
+Return ONLY a valid JSON object with this exact shape:
+{
+  "headline": "Short, direct answer headline",
+  "body": "Clear, helpful explanation referencing exact numbers and screen names",
+  "bullets": ["Actionable step or insight 1", "Actionable step or insight 2"],
+  "tip": "Optional helpful pro-tip",
+  "actions": [
+    { "label": "Button text (e.g. Open Performance Analytics →)", "tab": "analytics", "providerId": "optional-provider-id" }
+  ]
+}`;
+}
+
+function parseGeminiJsonReply(rawText: string, fallback: AssistantReply, modelLabel: string): AssistantReply {
+  try {
+    const cleaned = rawText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned);
+    const headline = typeof parsed.headline === 'string' && parsed.headline.trim() ? parsed.headline.trim() : fallback.headline;
+    const body = typeof parsed.body === 'string' && parsed.body.trim() ? parsed.body.trim() : fallback.body;
+    const bullets = Array.isArray(parsed.bullets)
+      ? parsed.bullets.filter((b: unknown): b is string => typeof b === 'string' && b.trim().length > 0)
+      : fallback.bullets;
+    const tip = typeof parsed.tip === 'string' && parsed.tip.trim() ? parsed.tip.trim() : undefined;
+    const actions: AssistantAction[] = Array.isArray(parsed.actions)
+      ? parsed.actions
+          .filter((a: any) => a && typeof a.label === 'string' && (!a.tab || VALID_TABS.has(a.tab)))
+          .slice(0, 4)
+          .map((a: any) => ({
+            label: a.label,
+            tab: a.tab && VALID_TABS.has(a.tab) ? (a.tab as AssistantTabId) : undefined,
+            providerId: typeof a.providerId === 'string' ? a.providerId : undefined,
+            startTour: !!a.startTour,
+          }))
+      : fallback.actions;
+
+    return {
+      id: `gemini-${Date.now()}`,
+      headline,
+      body,
+      bullets,
+      tip,
+      actions: actions.length > 0 ? actions : fallback.actions,
+      aiModel: modelLabel,
+    };
+  } catch {
+    return {
+      ...fallback,
+      body: rawText.trim() || fallback.body,
+      aiModel: modelLabel,
+    };
+  }
+}
+
+export async function askGeminiAssistant(
+  rawQuery: string,
+  workspace: SettlementWorkspace,
+  currentTab: AssistantTabId
+): Promise<AssistantReply> {
+  const trimmed = rawQuery.trim();
+
+  // If the user pasted a Google Gemini API key (starts with AIza...) right into the chat box, save it!
+  if (/^AIza[0-9A-Za-z_-]{30,}$/.test(trimmed)) {
+    setStoredGeminiKey(trimmed);
+    return {
+      id: `key-saved-${Date.now()}`,
+      headline: '✨ Google Gemini AI Connected Successfully!',
+      body: 'Your Google Gemini API key has been saved in your browser. Every question you ask is now powered live by Google Gemini with full context of your Baze providers, titles, revenues, and analytics.',
+      bullets: [
+        'Ask natural-language questions about any provider, title, revenue trend, or platform workflow.',
+        'Ask for custom creative advice or comparisons across Movies, Series, and Shorts.',
+      ],
+      actions: [
+        { label: 'Open Performance Analytics →', tab: 'analytics' },
+        { label: 'Start Interactive Tour', startTour: true },
+      ],
+      aiModel: 'Gemini 2.5 Flash',
+    };
+  }
+
+  const localFallback = answerAssistantQuery(trimmed, workspace, currentTab);
+  const systemInstruction = buildGeminiSystemPrompt(workspace, currentTab);
+  const apiKey = getStoredGeminiKey();
+
+  // 1. Direct call with configured Gemini API key (browser or VITE_GEMINI_API_KEY)
+  if (apiKey) {
+    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemInstruction }] },
+              contents: [{ role: 'user', parts: [{ text: trimmed }] }],
+              generationConfig: {
+                temperature: 0.25,
+                responseMimeType: 'application/json',
+              },
+            }),
+          }
+        );
+
+        if (res.ok) {
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (text) {
+            return parseGeminiJsonReply(text, localFallback, 'Google Gemini');
+          }
+        }
+      } catch {
+        // Try fallback model
+      }
+    }
+  }
+
+  // 2. Try Supabase Edge Function (if GEMINI_API_KEY secret is set on Supabase project)
+  try {
+    const supabaseUrl = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SUPABASE_URL;
+    const anonKey = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SUPABASE_PUBLISHABLE_KEY;
+    if (supabaseUrl && anonKey) {
+      const res = await fetch(`${supabaseUrl}/functions/v1/baze-ai-assistant`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+        },
+        body: JSON.stringify({
+          prompt: trimmed,
+          systemInstruction,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.text) {
+          return parseGeminiJsonReply(data.text, localFallback, 'Google Gemini');
+        }
+      }
+    }
+  } catch {
+    // Fallback to local engine if Edge Function isn't deployed or has no key yet
+  }
+
+  return {
+    ...localFallback,
+    aiModel: 'Workspace Engine',
+  };
+}
+

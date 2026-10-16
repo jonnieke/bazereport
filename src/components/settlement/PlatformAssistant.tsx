@@ -5,7 +5,11 @@ import {
   PAGE_GUIDES,
   PLATFORM_FEATURES,
   answerAssistantQuery,
+  askGeminiAssistant,
+  getStoredGeminiKey,
+  hasGeminiKey,
   searchPlatformFeatures,
+  setStoredGeminiKey,
   type AssistantAction,
   type AssistantReply,
   type AssistantTabId,
@@ -16,6 +20,7 @@ import {
   CheckCircle2,
   Compass,
   HelpCircle,
+  KeyRound,
   MessageSquare,
   Search,
   Send,
@@ -61,6 +66,10 @@ export function PlatformAssistant({
   const [mode, setMode] = useState<'chat' | 'tour' | 'directory'>('chat');
   const [tourIndex, setTourIndex] = useState(0);
   const [inputValue, setInputValue] = useState('');
+  const [isThinking, setIsThinking] = useState(false);
+  const [showKeyConfig, setShowKeyConfig] = useState(false);
+  const [geminiKeyInput, setGeminiKeyInput] = useState(() => getStoredGeminiKey());
+  const [geminiConnected, setGeminiConnected] = useState(() => hasGeminiKey());
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [directoryCategory, setDirectoryCategory] = useState<'all' | 'workflow' | 'analytics' | 'payments' | 'admin'>('all');
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -103,7 +112,7 @@ export function PlatformAssistant({
       }, 30);
       return () => window.clearTimeout(timer);
     }
-  }, [messages, isOpen, mode]);
+  }, [messages, isThinking, isOpen, mode]);
 
   const currentGuide = PAGE_GUIDES[currentTab];
   const currentTourStep = ONBOARDING_TOUR_STEPS[tourIndex] ?? ONBOARDING_TOUR_STEPS[0];
@@ -133,7 +142,33 @@ export function PlatformAssistant({
     }
   };
 
-  const askQuestion = (questionText?: string) => {
+  const saveGeminiKey = () => {
+    const cleaned = geminiKeyInput.trim();
+    setStoredGeminiKey(cleaned);
+    setGeminiConnected(cleaned.length > 10);
+    setShowKeyConfig(false);
+    if (cleaned.length > 10) {
+      setMode('chat');
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `gemini-ready-${Date.now()}`,
+          sender: 'assistant',
+          reply: {
+            id: `r-key-${Date.now()}`,
+            headline: '✨ Google Gemini AI Connected!',
+            body: 'Your Google Gemini API key is now active. Type any question below and click Ask to query Gemini with live context from your Baze workspace.',
+            actions: [
+              { label: 'Open Performance Analytics →', tab: 'analytics' },
+            ],
+            aiModel: 'Google Gemini',
+          },
+        },
+      ]);
+    }
+  };
+
+  const askQuestion = async (questionText?: string) => {
     const raw = questionText !== undefined ? questionText : (inputFieldRef.current?.value ?? inputValue);
     const trimmed = raw.trim();
     setMode('chat');
@@ -141,16 +176,22 @@ export function PlatformAssistant({
       inputFieldRef.current?.focus();
       return;
     }
-    const reply = answerAssistantQuery(trimmed, workspace, currentTab);
     const now = Date.now();
-    setMessages(prev => [
-      ...prev,
-      { id: `u-${now}`, sender: 'user', text: trimmed },
-      { id: `a-${now + 1}`, sender: 'assistant', reply },
-    ]);
+    setMessages(prev => [...prev, { id: `u-${now}`, sender: 'user', text: trimmed }]);
     setInputValue('');
     if (inputFieldRef.current) {
       inputFieldRef.current.value = '';
+    }
+    setIsThinking(true);
+    try {
+      const reply = await askGeminiAssistant(trimmed, workspace, currentTab);
+      if (/^AIza[0-9A-Za-z_-]{30,}$/.test(trimmed)) {
+        setGeminiKeyInput(trimmed);
+        setGeminiConnected(true);
+      }
+      setMessages(prev => [...prev, { id: `a-${Date.now()}`, sender: 'assistant', reply }]);
+    } finally {
+      setIsThinking(false);
     }
   };
 
@@ -167,6 +208,7 @@ export function PlatformAssistant({
           : []),
         { label: 'Start Full 8-Step Tour', startTour: true },
       ],
+      aiModel: 'Platform Guide',
     };
     setMode('chat');
     setMessages(prev => [
@@ -195,7 +237,7 @@ export function PlatformAssistant({
           {isOpen ? <X size={16} /> : <Sparkles size={16} />}
         </span>
         <span>{isOpen ? 'Close Guide' : 'Baze Guide & Tour'}</span>
-        {!isOpen && <span className="baze-assistant-fab-badge">First-Timer Help</span>}
+        {!isOpen && <span className="baze-assistant-fab-badge">Gemini AI</span>}
       </button>
 
       {/* Assistant Window */}
@@ -208,18 +250,51 @@ export function PlatformAssistant({
                 <div className="baze-assistant-avatar">B</div>
                 <div>
                   <strong>Baze Platform Navigator</strong>
-                  <span>Interactive First-Timer Guide & Feature Finder</span>
+                  <span>
+                    {geminiConnected ? '✨ Powered by Google Gemini AI' : 'Interactive Guide & Gemini AI Assistant'}
+                  </span>
                 </div>
               </div>
-              <button
-                type="button"
-                className="baze-assistant-close"
-                aria-label="Close assistant"
-                onClick={() => setIsOpen(false)}
-              >
-                <X size={16} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="baze-assistant-context-btn"
+                  style={{
+                    background: geminiConnected ? '#c9ef7a' : 'rgba(255,255,255,0.16)',
+                    color: geminiConnected ? '#102e28' : '#fff',
+                    borderColor: 'transparent',
+                  }}
+                  onClick={() => setShowKeyConfig(v => !v)}
+                  title="Configure Google Gemini API Key"
+                >
+                  <KeyRound size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  {geminiConnected ? 'Gemini Connected' : 'Connect Gemini Key'}
+                </button>
+                <button
+                  type="button"
+                  className="baze-assistant-close"
+                  aria-label="Close assistant"
+                  onClick={() => setIsOpen(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
+
+            {showKeyConfig && (
+              <div className="baze-gemini-key-bar">
+                <input
+                  type="password"
+                  aria-label="Google Gemini API Key"
+                  placeholder="Paste Google Gemini API key (AIzaSy…)"
+                  value={geminiKeyInput}
+                  onChange={e => setGeminiKeyInput(e.target.value)}
+                />
+                <button type="button" className="baze-gemini-save-btn" onClick={saveGeminiKey}>
+                  Save Key
+                </button>
+              </div>
+            )}
 
             <div className="baze-assistant-modes" role="tablist" aria-label="Assistant mode">
               <button
@@ -285,7 +360,14 @@ export function PlatformAssistant({
                     ) : msg.reply ? (
                       <>
                         <div className="baze-chat-bubble">
-                          <h4>{msg.reply.headline}</h4>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                            <h4>{msg.reply.headline}</h4>
+                            {msg.reply.aiModel && (
+                              <span className="baze-feature-badge">
+                                {msg.reply.aiModel === 'Google Gemini' ? '✨ Gemini AI' : msg.reply.aiModel}
+                              </span>
+                            )}
+                          </div>
                           <p>{msg.reply.body}</p>
                           {msg.reply.bullets && msg.reply.bullets.length > 0 && (
                             <ul className="baze-chat-bullets">
@@ -316,6 +398,14 @@ export function PlatformAssistant({
                   </div>
                 ))}
 
+                {isThinking && (
+                  <div className="baze-chat-msg assistant">
+                    <div className="baze-chat-bubble">
+                      <strong>✨ Analyzing workspace with Google Gemini…</strong>
+                    </div>
+                  </div>
+                )}
+
                 <div ref={chatEndRef} />
               </div>
 
@@ -326,7 +416,7 @@ export function PlatformAssistant({
                     key={prompt}
                     type="button"
                     className="baze-starter-chip"
-                    onClick={() => askQuestion(prompt)}
+                    onClick={() => void askQuestion(prompt)}
                   >
                     {prompt}
                   </button>
