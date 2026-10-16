@@ -54,6 +54,7 @@ import { MonthlyCloseChecklist } from './components/settlement/MonthlyCloseCheck
 import { ProviderPaymentTracker } from './components/settlement/ProviderPaymentTracker';
 import { PAYOUT_START_MONTH } from './services/payoutBalances';
 import { WorkspaceAccessManager } from './components/settlement/WorkspaceAccessManager';
+import { PlatformAssistant } from './components/settlement/PlatformAssistant';
 import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
 import { formatDisplayMonth, getMonthDateRange, getMonthLastDay, isValidMonthKey } from './utils/dateUtils';
 
@@ -165,6 +166,7 @@ export default function SettlementApp() {
   const [activeStatement, setActiveStatement] = useState<ProviderStatement | null>(null);
   const [historyPage, setHistoryPage] = useState(1);
   const [reconcileScope, setReconcileScope] = useState<'all' | 'period'>('all');
+  const [assistantOpen, setAssistantOpen] = useState<'chat' | 'tour' | 'directory' | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const backupRef = useRef<HTMLInputElement>(null);
   const saveQueue = useRef(Promise.resolve());
@@ -733,6 +735,13 @@ export default function SettlementApp() {
               </p>
             </div>
             <div className="heading-actions">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => setAssistantOpen('tour')}
+              >
+                Guided Tour
+              </button>
               <DownloadButton
                 onClick={() =>
                   downloadFile(
@@ -1696,6 +1705,16 @@ export default function SettlementApp() {
           </div>
         </Dialog>
       )}
+
+      <PlatformAssistant
+        workspace={w}
+        currentTab={tab}
+        onNavigate={nextTab => setTab(nextTab)}
+        onSelectProvider={id => setProviderId(id)}
+        onTriggerUpload={canEdit ? () => inputRef.current?.click() : undefined}
+        externalOpen={assistantOpen}
+        onExternalOpenHandled={() => setAssistantOpen(null)}
+      />
     </div>
   );
 }

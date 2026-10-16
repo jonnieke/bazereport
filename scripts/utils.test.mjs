@@ -95,3 +95,61 @@ test('csv generator protects against formula injection and escapes special chara
   assert.equal(lines[1], '"Simple","With, comma","100"');
   assert.equal(lines[2], '"\'=Formula","","true"');
 });
+
+import { readFileSync } from 'node:fs';
+import {
+  PLATFORM_FEATURES,
+  ONBOARDING_TOUR_STEPS,
+  PAGE_GUIDES,
+  searchPlatformFeatures,
+  answerAssistantQuery,
+} from '../src/services/platformAssistant.ts';
+
+const seed = JSON.parse(readFileSync(new URL('../src/data/settlementSeed.json', import.meta.url), 'utf8'));
+
+test('platformAssistant covers all 13 workspace tabs, tour steps, feature search, and context-aware answers', () => {
+  const allTabs = [
+    'overview',
+    'imports',
+    'revenues',
+    'reconcile',
+    'reports',
+    'statements',
+    'payments',
+    'close',
+    'analytics',
+    'summaries',
+    'history',
+    'catalog',
+    'access',
+  ];
+
+  // Every tab has a page guide and a feature entry
+  for (const tab of allTabs) {
+    assert.ok(PAGE_GUIDES[tab], `Missing page guide for ${tab}`);
+    assert.ok(PLATFORM_FEATURES.some(f => f.tab === tab), `Missing feature entry for ${tab}`);
+  }
+
+  assert.equal(ONBOARDING_TOUR_STEPS.length, 8);
+
+  // Feature search finds relevant tabs
+  const paymentMatches = searchPlatformFeatures('1000 threshold unpaid');
+  assert.equal(paymentMatches[0].tab, 'payments');
+
+  const formatMatches = searchPlatformFeatures('movies series shorts');
+  assert.equal(formatMatches[0].tab, 'analytics');
+
+  // Context-aware Q&A returns live workspace stats and navigation actions
+  const welcomeReply = answerAssistantQuery('how do i start as a first time user', seed, 'overview');
+  assert.ok(welcomeReply.actions.some(a => a.startTour));
+
+  const thresholdReply = answerAssistantQuery('how does the 1000 threshold work?', seed, 'overview');
+  assert.ok(thresholdReply.actions.some(a => a.tab === 'payments'));
+
+  const reconcileReply = answerAssistantQuery('how many unassigned titles?', seed, 'overview');
+  assert.ok(reconcileReply.actions.some(a => a.tab === 'reconcile'));
+
+  const analyticsReply = answerAssistantQuery('compare movies vs series vs shorts', seed, 'overview');
+  assert.ok(analyticsReply.actions.some(a => a.tab === 'analytics'));
+});
+
