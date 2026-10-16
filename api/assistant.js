@@ -29,43 +29,14 @@ export default async function handler(req, res) {
       ? `${String(systemInstruction)}\n\nUSER QUESTION:\n${prompt}`
       : prompt;
 
+    // Fast-path models verified for this key first so responses return in <1s
     const candidateModels = [
-      'gemini-2.5-flash',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
       'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
       'gemini-2.0-flash',
-      'gemini-2.5-pro',
     ];
-
-    // Dynamically discover available generateContent models for this API key if needed
-    try {
-      const listRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
-      );
-      if (listRes.ok) {
-        const listData = await listRes.json();
-        const available = (listData.models || [])
-          .filter(
-            m =>
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent') &&
-              typeof m.name === 'string' &&
-              m.name.includes('gemini') &&
-              !m.name.includes('tts') &&
-              !m.name.includes('image') &&
-              !m.name.includes('vision') &&
-              !m.name.includes('embedding')
-          )
-          .map(m => m.name.replace(/^models\//, ''));
-
-        for (const m of available) {
-          if (!candidateModels.includes(m)) {
-            candidateModels.push(m);
-          }
-        }
-      }
-    } catch {
-      // Ignore listModels failure and proceed with candidateModels
-    }
 
     const errors = [];
 
@@ -94,6 +65,53 @@ export default async function handler(req, res) {
         const errText = await response.text();
         errors.push({ model, status: response.status, error: errText.slice(0, 200) });
       }
+    }
+
+    // Fallback: dynamically discover available generateContent models if default names change
+    try {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
+      );
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        const available = (listData.models || [])
+          .filter(
+            m =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent') &&
+              typeof m.name === 'string' &&
+              m.name.includes('gemini') &&
+              !m.name.includes('tts') &&
+              !m.name.includes('image') &&
+              !m.name.includes('vision') &&
+              !m.name.includes('embedding')
+          )
+          .map(m => m.name.replace(/^models\//, ''))
+          .filter(m => !candidateModels.includes(m));
+
+        for (const model of available) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+            geminiKey
+          )}`;
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: combinedText }] }],
+              generationConfig: { temperature: 0.25 },
+            }),
+          });
+          if (response.ok) {
+            const data = await response.json();
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) {
+              return res.status(200).json({ ok: true, text, model });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore fallback discovery failure
     }
 
     return res.status(502).json({
