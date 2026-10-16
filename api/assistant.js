@@ -29,17 +29,47 @@ export default async function handler(req, res) {
       ? `${String(systemInstruction)}\n\nUSER QUESTION:\n${prompt}`
       : prompt;
 
-    const models = [
+    const candidateModels = [
       'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
       'gemini-2.0-flash',
-      'gemini-flash-latest',
-      'gemini-1.5-flash',
+      'gemini-2.5-pro',
     ];
 
-    let lastStatus = 502;
-    let lastError = '';
+    // Dynamically discover available generateContent models for this API key if needed
+    try {
+      const listRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}`
+      );
+      if (listRes.ok) {
+        const listData = await listRes.json();
+        const available = (listData.models || [])
+          .filter(
+            m =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent') &&
+              typeof m.name === 'string' &&
+              m.name.includes('gemini') &&
+              !m.name.includes('tts') &&
+              !m.name.includes('image') &&
+              !m.name.includes('vision') &&
+              !m.name.includes('embedding')
+          )
+          .map(m => m.name.replace(/^models\//, ''));
 
-    for (const model of models) {
+        for (const m of available) {
+          if (!candidateModels.includes(m)) {
+            candidateModels.push(m);
+          }
+        }
+      }
+    } catch {
+      // Ignore listModels failure and proceed with candidateModels
+    }
+
+    const errors = [];
+
+    for (const model of candidateModels) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
         geminiKey
       )}`;
@@ -50,7 +80,6 @@ export default async function handler(req, res) {
           contents: [{ role: 'user', parts: [{ text: combinedText }] }],
           generationConfig: {
             temperature: 0.25,
-            responseMimeType: 'application/json',
           },
         }),
       });
@@ -62,15 +91,14 @@ export default async function handler(req, res) {
           return res.status(200).json({ ok: true, text, model });
         }
       } else {
-        lastStatus = response.status;
-        lastError = await response.text();
+        const errText = await response.text();
+        errors.push({ model, status: response.status, error: errText.slice(0, 200) });
       }
     }
 
     return res.status(502).json({
       error: 'Gemini upstream request failed.',
-      upstreamStatus: lastStatus,
-      details: lastError.slice(0, 500),
+      attempts: errors.slice(0, 4),
     });
   } catch (err) {
     return res.status(500).json({
