@@ -8,7 +8,7 @@ project_id = "baze-video-analytics-revenue-share-dashb"
 verify_jwt = true
 
 [functions.baze-ai-assistant]
-verify_jwt = false
+verify_jwt = true
 
 [api]
 enabled = true

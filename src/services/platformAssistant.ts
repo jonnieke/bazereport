@@ -883,40 +883,6 @@ export function answerAssistantQuery(
   };
 }
 
-const GEMINI_KEY_STORAGE = 'baze_gemini_api_key';
-
-export function getStoredGeminiKey(): string {
-  try {
-    const envKey = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GEMINI_API_KEY;
-    if (envKey && envKey.trim()) return envKey.trim();
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return (window.localStorage.getItem(GEMINI_KEY_STORAGE) ?? '').trim();
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return '';
-}
-
-export function setStoredGeminiKey(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const cleaned = key.trim();
-      if (cleaned) {
-        window.localStorage.setItem(GEMINI_KEY_STORAGE, cleaned);
-      } else {
-        window.localStorage.removeItem(GEMINI_KEY_STORAGE);
-      }
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function hasGeminiKey(): boolean {
-  return getStoredGeminiKey().length > 10;
-}
-
 const VALID_TABS = new Set<AssistantTabId>([
   'overview',
   'imports',
@@ -1055,64 +1021,32 @@ export async function askGeminiAssistant(
   currentTab: AssistantTabId
 ): Promise<AssistantReply> {
   const trimmed = rawQuery.trim();
-
-  // If the user pasted a Google Gemini API key (starts with AIza...) right into the chat box, save it!
-  if (/^AIza[0-9A-Za-z_-]{30,}$/.test(trimmed)) {
-    setStoredGeminiKey(trimmed);
-    return {
-      id: `key-saved-${Date.now()}`,
-      headline: '✨ Google Gemini AI Connected Successfully!',
-      body: 'Your Google Gemini API key has been saved in your browser. Every question you ask is now powered live by Google Gemini with full context of your Baze providers, titles, revenues, and analytics.',
-      bullets: [
-        'Ask natural-language questions about any provider, title, revenue trend, or platform workflow.',
-        'Ask for custom creative advice or comparisons across Movies, Series, and Shorts.',
-      ],
-      actions: [
-        { label: 'Open Performance Analytics →', tab: 'analytics' },
-        { label: 'Start Interactive Tour', startTour: true },
-      ],
-      aiModel: 'Gemini 2.5 Flash',
-    };
-  }
-
   const localFallback = answerAssistantQuery(trimmed, workspace, currentTab);
   const systemInstruction = buildGeminiSystemPrompt(workspace, currentTab);
-  const apiKey = getStoredGeminiKey();
 
-  // 1. Direct call with configured Gemini API key (browser or VITE_GEMINI_API_KEY)
-  if (apiKey) {
-    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemInstruction }] },
-              contents: [{ role: 'user', parts: [{ text: trimmed }] }],
-              generationConfig: {
-                temperature: 0.25,
-                responseMimeType: 'application/json',
-              },
-            }),
-          }
-        );
-
-        if (res.ok) {
-          const data = await res.json();
-          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text) {
-            return parseGeminiJsonReply(text, localFallback, 'Google Gemini');
-          }
+  // 1. Server-only Vercel API Route (/api/assistant) — uses server process.env.GEMINI_API_KEY
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    try {
+      const res = await fetch('/api/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: trimmed,
+          systemInstruction,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.text) {
+          return parseGeminiJsonReply(data.text, localFallback, 'Google Gemini');
         }
-      } catch {
-        // Try fallback model
       }
+    } catch {
+      // Proceed to Supabase Edge Function or local workspace engine
     }
   }
 
-  // 2. Try Supabase Edge Function (if GEMINI_API_KEY secret is set on Supabase project)
+  // 2. Server-only Supabase Edge Function (if GEMINI_API_KEY is configured in Supabase secrets)
   try {
     const supabaseUrl = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SUPABASE_URL;
     const anonKey = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -1137,7 +1071,7 @@ export async function askGeminiAssistant(
       }
     }
   } catch {
-    // Fallback to local engine if Edge Function isn't deployed or has no key yet
+    // Fallback to local workspace engine
   }
 
   return {

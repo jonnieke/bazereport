@@ -6,10 +6,7 @@ import {
   PLATFORM_FEATURES,
   answerAssistantQuery,
   askGeminiAssistant,
-  getStoredGeminiKey,
-  hasGeminiKey,
   searchPlatformFeatures,
-  setStoredGeminiKey,
   type AssistantAction,
   type AssistantReply,
   type AssistantTabId,
@@ -20,7 +17,6 @@ import {
   CheckCircle2,
   Compass,
   HelpCircle,
-  KeyRound,
   MessageSquare,
   Search,
   Send,
@@ -67,9 +63,6 @@ export function PlatformAssistant({
   const [tourIndex, setTourIndex] = useState(0);
   const [inputValue, setInputValue] = useState('');
   const [isThinking, setIsThinking] = useState(false);
-  const [showKeyConfig, setShowKeyConfig] = useState(false);
-  const [geminiKeyInput, setGeminiKeyInput] = useState(() => getStoredGeminiKey());
-  const [geminiConnected, setGeminiConnected] = useState(() => hasGeminiKey());
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [directoryCategory, setDirectoryCategory] = useState<'all' | 'workflow' | 'analytics' | 'payments' | 'admin'>('all');
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -142,32 +135,6 @@ export function PlatformAssistant({
     }
   };
 
-  const saveGeminiKey = () => {
-    const cleaned = geminiKeyInput.trim();
-    setStoredGeminiKey(cleaned);
-    setGeminiConnected(cleaned.length > 10);
-    setShowKeyConfig(false);
-    if (cleaned.length > 10) {
-      setMode('chat');
-      setMessages(prev => [
-        ...prev,
-        {
-          id: `gemini-ready-${Date.now()}`,
-          sender: 'assistant',
-          reply: {
-            id: `r-key-${Date.now()}`,
-            headline: '✨ Google Gemini AI Connected!',
-            body: 'Your Google Gemini API key is now active. Type any question below and click Ask to query Gemini with live context from your Baze workspace.',
-            actions: [
-              { label: 'Open Performance Analytics →', tab: 'analytics' },
-            ],
-            aiModel: 'Google Gemini',
-          },
-        },
-      ]);
-    }
-  };
-
   const askQuestion = async (questionText?: string) => {
     const raw = questionText !== undefined ? questionText : (inputFieldRef.current?.value ?? inputValue);
     const trimmed = raw.trim();
@@ -185,10 +152,6 @@ export function PlatformAssistant({
     setIsThinking(true);
     try {
       const reply = await askGeminiAssistant(trimmed, workspace, currentTab);
-      if (/^AIza[0-9A-Za-z_-]{30,}$/.test(trimmed)) {
-        setGeminiKeyInput(trimmed);
-        setGeminiConnected(true);
-      }
       setMessages(prev => [...prev, { id: `a-${Date.now()}`, sender: 'assistant', reply }]);
     } finally {
       setIsThinking(false);
@@ -237,7 +200,7 @@ export function PlatformAssistant({
           {isOpen ? <X size={16} /> : <Sparkles size={16} />}
         </span>
         <span>{isOpen ? 'Close Guide' : 'Baze Guide & Tour'}</span>
-        {!isOpen && <span className="baze-assistant-fab-badge">Gemini AI</span>}
+        {!isOpen && <span className="baze-assistant-fab-badge">First-Timer Help</span>}
       </button>
 
       {/* Assistant Window */}
@@ -250,51 +213,18 @@ export function PlatformAssistant({
                 <div className="baze-assistant-avatar">B</div>
                 <div>
                   <strong>Baze Platform Navigator</strong>
-                  <span>
-                    {geminiConnected ? '✨ Powered by Google Gemini AI' : 'Interactive Guide & Gemini AI Assistant'}
-                  </span>
+                  <span>Interactive First-Timer Guide & AI Assistant</span>
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button
-                  type="button"
-                  className="baze-assistant-context-btn"
-                  style={{
-                    background: geminiConnected ? '#c9ef7a' : 'rgba(255,255,255,0.16)',
-                    color: geminiConnected ? '#102e28' : '#fff',
-                    borderColor: 'transparent',
-                  }}
-                  onClick={() => setShowKeyConfig(v => !v)}
-                  title="Configure Google Gemini API Key"
-                >
-                  <KeyRound size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                  {geminiConnected ? 'Gemini Connected' : 'Connect Gemini Key'}
-                </button>
-                <button
-                  type="button"
-                  className="baze-assistant-close"
-                  aria-label="Close assistant"
-                  onClick={() => setIsOpen(false)}
-                >
-                  <X size={16} />
-                </button>
-              </div>
+              <button
+                type="button"
+                className="baze-assistant-close"
+                aria-label="Close assistant"
+                onClick={() => setIsOpen(false)}
+              >
+                <X size={16} />
+              </button>
             </div>
-
-            {showKeyConfig && (
-              <div className="baze-gemini-key-bar">
-                <input
-                  type="password"
-                  aria-label="Google Gemini API Key"
-                  placeholder="Paste Google Gemini API key (AIzaSy…)"
-                  value={geminiKeyInput}
-                  onChange={e => setGeminiKeyInput(e.target.value)}
-                />
-                <button type="button" className="baze-gemini-save-btn" onClick={saveGeminiKey}>
-                  Save Key
-                </button>
-              </div>
-            )}
 
             <div className="baze-assistant-modes" role="tablist" aria-label="Assistant mode">
               <button
