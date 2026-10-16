@@ -151,5 +151,11 @@ test('platformAssistant covers all 13 workspace tabs, tour steps, feature search
 
   const analyticsReply = answerAssistantQuery('compare movies vs series vs shorts', seed, 'overview');
   assert.ok(analyticsReply.actions.some(a => a.tab === 'analytics'));
+
+  const topReply = answerAssistantQuery('who are the top performing providers & titles?', seed, 'overview');
+  assert.ok(topReply.headline.includes('Top Performing'));
+
+  const historyReply = answerAssistantQuery('tell me about workbook actuals and history', seed, 'overview');
+  assert.ok(!JSON.stringify(historyReply).includes('73,205.44'));
 });
 

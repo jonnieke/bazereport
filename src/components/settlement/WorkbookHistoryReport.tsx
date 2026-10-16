@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import historyData from '../../data/emptyHistory.json';
+import type { SettlementWorkspace } from '../../types/settlement';
 import {
   selectWorkbookHistory,
   workbookRevenueMonths,
@@ -20,12 +21,14 @@ import { formatMoney } from '../../utils/formatters';
 const amount = (cents: number | null) => formatMoney(cents, 'unavailable');
 
 export default function WorkbookHistoryReport({
+  workspace,
   startDate,
   endDate,
   providerId,
   reviews,
   onReview,
 }: {
+  workspace?: SettlementWorkspace;
   startDate: string;
   endDate: string;
   providerId: string;
@@ -79,8 +82,14 @@ export default function WorkbookHistoryReport({
   const [page, setPage] = useState(1);
 
   const result = useMemo(
-    () => selectWorkbookHistory(reviewed, { startDate, endDate, providerId, dateMode }, choices),
-    [reviewed, startDate, endDate, providerId, dateMode, choices]
+    () =>
+      selectWorkbookHistory(
+        reviewed,
+        { startDate, endDate, providerId, dateMode },
+        choices,
+        workspace
+      ),
+    [reviewed, startDate, endDate, providerId, dateMode, choices, workspace]
   );
 
   const revenueMonths = useMemo(
@@ -253,6 +262,10 @@ export default function WorkbookHistoryReport({
             </strong>
             <small>
               Included titles only · not the global revenue pool
+              {result.reconciledSummaryCount > 0 &&
+                ` · includes ${result.reconciledSummaryCount} reconciled title${
+                  result.reconciledSummaryCount === 1 ? '' : 's'
+                }`}
               {unresolved.length > 0 && ` · ${unresolved.length} groups excluded`}
             </small>
           </div>

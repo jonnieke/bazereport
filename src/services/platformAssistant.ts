@@ -521,11 +521,118 @@ export function answerAssistantQuery(
   const q = rawQuery.trim().toLowerCase();
   const activeProviders = workspace.providers.filter(p => !p.deletedAt);
   const catalog = catalogWithDiscoveredTitles(workspace);
+  const assignedCatalogCount = catalog.filter(t => !!t.providerId).length;
   const allCalc = calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' });
   const unassignedList = allCalc.unassigned;
   const thresholdKES = (PAYOUT_THRESHOLD_CENTS / 100).toLocaleString();
 
-  // 1. First-timer / Getting Started / Guided Tour
+  // Check if user mentioned a specific provider name anywhere in their question
+  const matchedProvider = activeProviders.find(
+    p => p.name.trim().length > 2 && q.includes(p.name.trim().toLowerCase())
+  );
+
+  // Check if user mentioned a specific catalog/uploaded title name
+  const matchedTitleRow = allCalc.rows.find(
+    r => r.title.trim().length > 2 && q.includes(r.title.trim().toLowerCase())
+  );
+
+  // 1. Specific Provider Lookup (if they ask about a provider by name)
+  if (matchedProvider && !q.includes('how do i start')) {
+    const providerTitles = catalog.filter(t => t.providerId === matchedProvider.id);
+    const providerRows = allCalc.rows.filter(r => r.providerId === matchedProvider.id);
+    const totalQualViews = providerRows.reduce((s, r) => s + r.qualifiedViews, 0);
+    const totalPayoutCents = providerRows.reduce((s, r) => s + (r.payoutCents ?? 0), 0);
+
+    return {
+      id: `reply-${Date.now()}`,
+      headline: `Provider Profile: ${matchedProvider.name}`,
+      body: `${matchedProvider.name} has a ${matchedProvider.sharePct}% revenue share and owns ${providerTitles.length} assigned catalog title${providerTitles.length === 1 ? '' : 's'}.`,
+      bullets: [
+        `Uploaded qualified views: ${totalQualViews.toLocaleString()} views across ${providerRows.length} active titles.`,
+        `Calculated uploaded payout: KES ${(totalPayoutCents / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (plus historical workbook actuals back to January 2026).`,
+        `Use the buttons below to filter Provider Reports, Performance Analytics, or Payment Tracker directly to ${matchedProvider.name}.`,
+      ],
+      actions: [
+        { label: `View ${matchedProvider.name} Reports →`, tab: 'reports', providerId: matchedProvider.id },
+        { label: `Analyze ${matchedProvider.name} Trends →`, tab: 'analytics', providerId: matchedProvider.id },
+        { label: 'Open Payment Tracker →', tab: 'payments', providerId: matchedProvider.id },
+      ],
+    };
+  }
+
+  // 2. Specific Title Lookup (if they ask about a title by name)
+  if (matchedTitleRow && !q.includes('how do i start')) {
+    const payoutStr =
+      matchedTitleRow.payoutCents != null
+        ? `KES ${(matchedTitleRow.payoutCents / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : 'Pending monthly revenue pool';
+    return {
+      id: `reply-${Date.now()}`,
+      headline: `Title Lookup: ${matchedTitleRow.title}`,
+      body: `"${matchedTitleRow.title}" is currently ${
+        matchedTitleRow.providerId ? `assigned to ${matchedTitleRow.provider}` : 'Unassigned (needs reconciliation)'
+      }.`,
+      bullets: [
+        `Qualified Views (>= 10s): ${matchedTitleRow.qualifiedViews.toLocaleString()} (${matchedTitleRow.totalViews.toLocaleString()} total plays).`,
+        `Revenue Share: ${matchedTitleRow.sharePct}% · Provider Payout: ${payoutStr}.`,
+        matchedTitleRow.providerId
+          ? 'Ownership applies consistently across all historical and uploaded months back to January 2026.'
+          : 'Assign this title in 3. Reconciliation so its earnings credit the provider back to January 2026.',
+      ],
+      actions: matchedTitleRow.providerId
+        ? [
+            { label: `View ${matchedTitleRow.provider} Report →`, tab: 'reports', providerId: matchedTitleRow.providerId },
+            { label: 'Inspect in Video Analytics →', tab: 'analytics', providerId: matchedTitleRow.providerId },
+          ]
+        : [{ label: 'Assign in 3. Reconciliation →', tab: 'reconcile' }],
+    };
+  }
+
+  // 3. Top Performing Providers & Titles / Rankings / Leaderboards
+  if (
+    q.includes('top') ||
+    q.includes('best') ||
+    q.includes('highest') ||
+    q.includes('most view') ||
+    q.includes('leader') ||
+    q.includes('ranking') ||
+    q.includes('who is winning') ||
+    q.includes('performing')
+  ) {
+    const topTitles = [...allCalc.rows]
+      .sort((a, b) => b.qualifiedViews - a.qualifiedViews)
+      .slice(0, 5);
+    const byProv = new Map<string, { name: string; views: number; id: string }>();
+    for (const r of allCalc.rows) {
+      if (!r.providerId) continue;
+      const cur = byProv.get(r.providerId) ?? { name: r.provider, views: 0, id: r.providerId };
+      cur.views += r.qualifiedViews;
+      byProv.set(r.providerId, cur);
+    }
+    const topProvs = [...byProv.values()].sort((a, b) => b.views - a.views).slice(0, 3);
+
+    return {
+      id: `reply-${Date.now()}`,
+      headline: 'Top Performing Providers & Titles in Workspace',
+      body: topProvs.length
+        ? `Leading providers by uploaded qualified views: ${topProvs
+            .map((p, i) => `#${i + 1} ${p.name} (${p.views.toLocaleString()} views)`)
+            .join(' · ')}.`
+        : 'Upload consumption CSVs or open Performance Analytics to inspect top performers.',
+      bullets: topTitles.length
+        ? topTitles.map(
+            (t, idx) =>
+              `#${idx + 1} "${t.title}" (${t.provider}) — ${t.qualifiedViews.toLocaleString()} qualified views`
+          )
+        : ['Open Performance Analytics to compare Movies vs Series vs Shorts and track traction over time.'],
+      actions: [
+        { label: 'Open Performance Analytics →', tab: 'analytics' },
+        { label: 'Open 4. Provider Reports →', tab: 'reports' },
+      ],
+    };
+  }
+
+  // 4. First-timer / Getting Started / Guided Tour
   if (
     q.includes('first time') ||
     q.includes('first-time') ||
@@ -537,16 +644,18 @@ export function answerAssistantQuery(
     q === 'start' ||
     q === 'tour' ||
     q === 'help' ||
+    q === 'hi' ||
+    q === 'hello' ||
     q === 'workflow'
   ) {
     return {
       id: `reply-${Date.now()}`,
       headline: 'Welcome! Here is how the Baze Platform works end-to-end',
-      body: `The platform is organized into a 7-step Monthly Workflow in the left sidebar, plus Analytics and Admin tools. Currently your workspace has ${activeProviders.length} active providers, ${catalog.length} catalog titles, and ${workspace.imports.length} uploaded consumption reports.`,
+      body: `The platform is organized into a 7-step Monthly Workflow in the left sidebar, plus Analytics and Admin tools. Currently your workspace has ${activeProviders.length} active providers, ${assignedCatalogCount} reconciled catalog titles, and ${workspace.imports.length} uploaded consumption reports.`,
       bullets: [
         '1. Uploaded reports: Import monthly consumption CSV files.',
         '2. Monthly revenues: Enter the actual monthly KES revenue pool.',
-        '3. Reconciliation: Assign any unattributed titles (spreads back to January 2026).',
+        '3. Reconciliation: Assign any unattributed titles (automatically spreads back to January 2026).',
         '4 & 5. Provider reports & Saved statements: Review earnings and freeze PDF/CSV statements.',
         `6 & 7. Provider payments & Monthly close: Track cumulative balances (KES ${thresholdKES} minimum threshold) and close the month.`,
       ],
@@ -559,7 +668,7 @@ export function answerAssistantQuery(
     };
   }
 
-  // 2. Payment Threshold / KES 1,000 / Paid & Unpaid / Carry-forward
+  // 5. Payment Threshold / KES 1,000 / Paid & Unpaid / Carry-forward
   if (
     q.includes('1000') ||
     q.includes('1,000') ||
@@ -579,7 +688,7 @@ export function answerAssistantQuery(
         `Carry-forward (< KES ${thresholdKES}): Providers below KES ${thresholdKES} whose balance rolls over to the next month.`,
         'Click "View months" on any provider row to expand their month-by-month ledger and toggle individual months Paid or Unpaid.',
       ],
-      tip: 'Assigning a previously unassigned title automatically updates the provider’s cumulative balance back to January 2026.',
+      tip: 'Assigning a title in Reconciliation automatically updates the provider’s cumulative balance across all historical and uploaded months back to January 2026.',
       actions: [
         { label: 'Open 6. Provider Payments →', tab: 'payments' },
         { label: 'Open 7. Monthly Close →', tab: 'close' },
@@ -587,7 +696,7 @@ export function answerAssistantQuery(
     };
   }
 
-  // 3. Unassigned Titles / Reconciliation / Spread to January
+  // 6. Unassigned Titles / Reconciliation / Spread to January
   if (
     q.includes('unassigned') ||
     q.includes('reconcil') ||
@@ -599,24 +708,30 @@ export function answerAssistantQuery(
     const sampleNames = unassignedList.slice(0, 4).map(u => u.title).join(', ');
     return {
       id: `reply-${Date.now()}`,
-      headline: `Content Ownership Reconciliation (${unassignedList.length} unassigned titles found)`,
+      headline:
+        unassignedList.length === 0
+          ? `All Uploaded Titles Reconciled (${assignedCatalogCount} catalog titles assigned)`
+          : `Content Ownership Reconciliation (${unassignedList.length} unassigned titles remaining)`,
       body:
         unassignedList.length > 0
-          ? `There are currently ${unassignedList.length} unassigned titles with activity across your workspace (including: ${sampleNames}${unassignedList.length > 4 ? '…' : ''}).`
-          : 'Great news! All viewed titles in the workspace currently have an assigned provider.',
+          ? `You have reconciled ${assignedCatalogCount} titles in the catalog. There ${
+              unassignedList.length === 1 ? 'is 1 unassigned title' : `are ${unassignedList.length} unassigned titles`
+            } remaining (including: ${sampleNames}${unassignedList.length > 4 ? '…' : ''}).`
+          : `All viewed titles in your uploaded reports are reconciled! Your ${assignedCatalogCount} catalog assignments are active across all months.`,
       bullets: [
         'Content ownership is consistent to the provider across all months—not isolated to a single month.',
-        'When you assign a title in 3. Reconciliation or Providers & Titles, that ownership automatically propagates back to January 2026 across both workbook actuals and uploaded CSVs.',
-        'You can also merge a misspelled title as an alias of an existing show.',
+        'Any title you reconcile automatically updates Workbook Actuals (Jul 2021 – Aug 2026), Revenue Summaries, and Provider Payments back to January 2026.',
+        'You can also merge spelling variations as aliases in 3. Reconciliation or Providers & Titles.',
       ],
       actions: [
         { label: `Open 3. Reconciliation (${unassignedList.length}) →`, tab: 'reconcile' },
+        { label: 'Open Workbook Actuals →', tab: 'history' },
         { label: 'Manage Providers & Titles Catalog →', tab: 'catalog' },
       ],
     };
   }
 
-  // 4. Analytics / Movies vs Series vs Shorts / Advisory / Trending
+  // 7. Analytics / Movies vs Series vs Shorts / Advisory / Trending
   if (
     q.includes('analytic') ||
     q.includes('chart') ||
@@ -629,12 +744,14 @@ export function answerAssistantQuery(
     q.includes('trend') ||
     q.includes('traction') ||
     q.includes('10s') ||
-    q.includes('hook')
+    q.includes('hook') ||
+    q.includes('format') ||
+    q.includes('funnel')
   ) {
     return {
       id: `reply-${Date.now()}`,
       headline: 'Video Analytics, Format Matrix & Creator Advisory Playbook',
-      body: 'The Performance Analytics suite gives you colorful charts and deep tracking across providers, content formats, and time:',
+      body: 'The Performance Analytics suite gives you interactive charts and deep tracking across providers, content formats, and time:',
       bullets: [
         'Overview & Trends: Interactive daily trajectory charts comparing selected vs previous periods.',
         'Movies vs Series vs Shorts: Side-by-side format comparison across Qualified Views, 10s Pass Rate %, Watch Hours, and Average Duration.',
@@ -648,36 +765,36 @@ export function answerAssistantQuery(
     };
   }
 
-  // 5. Workbook History / August 2026 / 73,205 vs 79,868 / 2 Months Question
+  // 8. Workbook History / Actuals / Months Coverage
   if (
     q.includes('workbook') ||
     q.includes('history') ||
     q.includes('actual') ||
     q.includes('august') ||
-    q.includes('73,205') ||
-    q.includes('79,868') ||
     q.includes('two months') ||
     q.includes('2 months') ||
-    q.includes('2021')
+    q.includes('2021') ||
+    q.includes('january') ||
+    q.includes('month')
   ) {
     return {
       id: `reply-${Date.now()}`,
-      headline: 'Historical Workbook Actuals (Jul 2021 – Aug 2026) vs Live CSV Uploads (Sep 2026+)',
-      body: 'Baze combines two data layers so you have complete history without double-counting:',
+      headline: 'Unified Timeline: Historical Workbook Actuals & Live CSV Uploads',
+      body: `Your workspace connects 60+ months of recorded actuals with live monthly CSV uploads, syncing all ${assignedCatalogCount} reconciled catalog titles across the entire timeline:`,
       bullets: [
-        'July 2021 – August 2026 (Workbook Actuals): Loaded from Video on Demand Reconciliation report August 2026.xlsx (60+ months of recorded actuals).',
+        'July 2021 – August 2026 (Workbook Actuals): Loaded from the historical reconciliation workbook, automatically incorporating any unassigned summary titles you have reconciled in your catalog.',
         'September 2026 – Present (Uploaded Reports): Calculated from raw monthly consumption CSV uploads.',
-        'Why August 2026 showed Ksh 73,205.44 vs Ksh 79,868.00: The 57 external provider sections accounted for 879 views (Ksh 73,205.44), while 10 unassigned summary titles accounted for the remaining 80 views (Ksh 6,662.56). Assigning those titles credits the providers!',
+        `Reconciliation Sync: Assigning a title to a provider in step 3 immediately credits that provider across Workbook Actuals, Revenue Summaries, and Provider Payments back to ${PAYOUT_START_MONTH}.`,
       ],
       actions: [
         { label: 'Open Workbook Actuals →', tab: 'history' },
         { label: 'Open Revenue Summaries →', tab: 'summaries' },
-        { label: 'Open 3. Reconciliation →', tab: 'reconcile' },
+        { label: 'Open 7. Monthly Close →', tab: 'close' },
       ],
     };
   }
 
-  // 6. Uploading CSVs / Revenue Pool
+  // 9. Uploading CSVs / Revenue Pool
   if (q.includes('upload') || q.includes('csv') || q.includes('import') || q.includes('pool') || q.includes('revenue')) {
     return {
       id: `reply-${Date.now()}`,
@@ -695,7 +812,7 @@ export function answerAssistantQuery(
     };
   }
 
-  // 7. Statements / PDF / Export
+  // 10. Statements / PDF / Export
   if (q.includes('statement') || q.includes('pdf') || q.includes('export') || q.includes('download')) {
     return {
       id: `reply-${Date.now()}`,
@@ -712,7 +829,7 @@ export function answerAssistantQuery(
     };
   }
 
-  // 8. Admin: Providers, Catalog, Share %, Access, Users, Roles
+  // 11. Admin: Providers, Catalog, Share %, Access, Users, Roles
   if (
     q.includes('provider') ||
     q.includes('catalog') ||
@@ -724,33 +841,12 @@ export function answerAssistantQuery(
     q.includes('access') ||
     q.includes('account')
   ) {
-    // Check if they mentioned a specific provider name
-    const matchedProvider = activeProviders.find(p => q.includes(p.name.toLowerCase()));
-    if (matchedProvider) {
-      const providerTitles = catalog.filter(t => t.providerId === matchedProvider.id);
-      return {
-        id: `reply-${Date.now()}`,
-        headline: `Provider Profile: ${matchedProvider.name}`,
-        body: `${matchedProvider.name} is configured with a ${matchedProvider.sharePct}% revenue share and currently owns ${providerTitles.length} titles in the catalog.`,
-        bullets: [
-          `Filter Provider Reports to ${matchedProvider.name} to see their title earnings.`,
-          `Track ${matchedProvider.name} over time in Performance Analytics.`,
-          `Check ${matchedProvider.name}’s unpaid balance in Provider Payments.`,
-        ],
-        actions: [
-          { label: `View ${matchedProvider.name} Reports →`, tab: 'reports', providerId: matchedProvider.id },
-          { label: `Analyze ${matchedProvider.name} Trends →`, tab: 'analytics', providerId: matchedProvider.id },
-          { label: 'Open Payment Tracker →', tab: 'payments' },
-        ],
-      };
-    }
-
     return {
       id: `reply-${Date.now()}`,
       headline: 'Managing Providers, Revenue Splits & Workspace Access',
       body: 'Use the Workspace Admin section in the bottom-left sidebar to manage catalog settings and team accounts:',
       bullets: [
-        `Providers & Titles (${activeProviders.length} active providers): Add providers, adjust revenue share percentages (e.g., 60%), manage title aliases, or restore deleted providers.`,
+        `Providers & Titles (${activeProviders.length} active providers, ${assignedCatalogCount} assigned titles): Add providers, adjust revenue share percentages (e.g., 60%), manage title aliases, or restore deleted providers.`,
         'Workspace Access: Create or invite team accounts and assign Admin, Editor, or Viewer roles.',
       ],
       actions: [
@@ -760,18 +856,18 @@ export function answerAssistantQuery(
     };
   }
 
-  // 9. Fallback: Search features & show current page guide
+  // 12. Fallback: Search features & show smart answer
   const matchedFeatures = searchPlatformFeatures(rawQuery).slice(0, 3);
   const currentGuide = PAGE_GUIDES[currentTab];
 
   return {
     id: `reply-${Date.now()}`,
     headline: matchedFeatures.length
-      ? `Here are the best matches for "${rawQuery}"`
-      : `Navigating Baze (Currently on: ${currentGuide.title})`,
+      ? `Results for "${rawQuery}"`
+      : `Baze Navigator Answer for "${rawQuery}"`,
     body: matchedFeatures.length
       ? matchedFeatures.map(f => `• ${f.title}: ${f.summary}`).join('\n')
-      : `${currentGuide.purpose} You can ask me about uploading CSVs, reconciling titles, the KES 1,000 payout threshold, video analytics, or provider statements.`,
+      : `You are currently on ${currentGuide.title}. ${currentGuide.purpose} You can ask me about any provider name, title name, top performers, uploading CSVs, reconciling titles, the KES 1,000 payout threshold, or video analytics.`,
     bullets: matchedFeatures.length
       ? matchedFeatures[0].howToUse
       : currentGuide.actions,

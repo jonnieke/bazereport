@@ -33,10 +33,10 @@ interface ChatMessage {
 
 const STARTER_PROMPTS = [
   'How do I start as a first-time user?',
+  'Who are the top performing providers & titles?',
   'How does the KES 1,000 payment threshold work?',
   'How many unassigned titles need reconciliation?',
   'Compare Movies vs Series vs Shorts in Analytics',
-  'Why did August 2026 show Ksh 73,205 vs Ksh 79,868?',
   'How do I generate & download a provider PDF statement?',
 ];
 
@@ -64,6 +64,8 @@ export function PlatformAssistant({
   const [directoryQuery, setDirectoryQuery] = useState('');
   const [directoryCategory, setDirectoryCategory] = useState<'all' | 'workflow' | 'analytics' | 'payments' | 'admin'>('all');
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatBodyRef = useRef<HTMLDivElement>(null);
+  const inputFieldRef = useRef<HTMLInputElement>(null);
 
   const initialReply = useMemo(
     () => answerAssistantQuery('how do i start as a first time user', workspace, currentTab),
@@ -92,7 +94,14 @@ export function PlatformAssistant({
 
   useEffect(() => {
     if (isOpen && mode === 'chat') {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const timer = window.setTimeout(() => {
+        if (chatEndRef.current && typeof chatEndRef.current.scrollIntoView === 'function') {
+          chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        } else if (chatBodyRef.current) {
+          chatBodyRef.current.scrollTop = chatBodyRef.current.scrollHeight;
+        }
+      }, 30);
+      return () => window.clearTimeout(timer);
     }
   }, [messages, isOpen, mode]);
 
@@ -124,16 +133,25 @@ export function PlatformAssistant({
     }
   };
 
-  const askQuestion = (questionText: string) => {
-    const trimmed = questionText.trim();
-    if (!trimmed) return;
+  const askQuestion = (questionText?: string) => {
+    const raw = questionText !== undefined ? questionText : (inputFieldRef.current?.value ?? inputValue);
+    const trimmed = raw.trim();
+    setMode('chat');
+    if (!trimmed) {
+      inputFieldRef.current?.focus();
+      return;
+    }
     const reply = answerAssistantQuery(trimmed, workspace, currentTab);
+    const now = Date.now();
     setMessages(prev => [
       ...prev,
-      { id: `u-${Date.now()}`, sender: 'user', text: trimmed },
-      { id: `a-${Date.now() + 1}`, sender: 'assistant', reply },
+      { id: `u-${now}`, sender: 'user', text: trimmed },
+      { id: `a-${now + 1}`, sender: 'assistant', reply },
     ]);
     setInputValue('');
+    if (inputFieldRef.current) {
+      inputFieldRef.current.value = '';
+    }
   };
 
   const explainCurrentPage = () => {
@@ -209,7 +227,10 @@ export function PlatformAssistant({
                 role="tab"
                 aria-selected={mode === 'chat'}
                 className={`baze-assistant-mode-btn ${mode === 'chat' ? 'active' : ''}`}
-                onClick={() => setMode('chat')}
+                onClick={() => {
+                  setMode('chat');
+                  window.setTimeout(() => inputFieldRef.current?.focus(), 20);
+                }}
               >
                 <MessageSquare size={13} />
                 Ask Assistant
@@ -256,7 +277,7 @@ export function PlatformAssistant({
           {/* ================================================================= */}
           {mode === 'chat' && (
             <>
-              <div className="baze-assistant-body">
+              <div className="baze-assistant-body" ref={chatBodyRef}>
                 {messages.map(msg => (
                   <div key={msg.id} className={`baze-chat-msg ${msg.sender}`}>
                     {msg.sender === 'user' ? (
@@ -295,45 +316,22 @@ export function PlatformAssistant({
                   </div>
                 ))}
 
-                {/* Quick Starter Prompts */}
-                <div className="baze-starter-prompts">
-                  <span className="baze-starter-label">Popular Questions & Shortcuts</span>
-                  <div className="baze-starter-grid">
-                    {STARTER_PROMPTS.map(prompt => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        className="baze-starter-chip"
-                        onClick={() => askQuestion(prompt)}
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div ref={chatEndRef} />
               </div>
 
-              <form
-                className="baze-assistant-footer"
-                onSubmit={e => {
-                  e.preventDefault();
-                  askQuestion(inputValue);
-                }}
-              >
-                <input
-                  type="text"
-                  aria-label="Ask Baze Assistant a question"
-                  placeholder="Ask how to find any feature, provider, or workflow…"
-                  value={inputValue}
-                  onChange={e => setInputValue(e.target.value)}
-                />
-                <button type="submit" className="baze-assistant-send">
-                  <Send size={13} />
-                  Ask
-                </button>
-              </form>
+              {/* Compact Quick Starter Strip (pinned above input, never obscures latest chat reply) */}
+              <div className="baze-starter-strip">
+                {STARTER_PROMPTS.map(prompt => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="baze-starter-chip"
+                    onClick={() => askQuestion(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </>
           )}
 
@@ -522,6 +520,38 @@ export function PlatformAssistant({
               )}
             </div>
           )}
+
+          {/* Always-accessible Ask Input Footer across all modes */}
+          <form
+            className="baze-assistant-footer"
+            onSubmit={e => {
+              e.preventDefault();
+              askQuestion();
+            }}
+          >
+            <input
+              ref={inputFieldRef}
+              type="text"
+              aria-label="Ask Baze Assistant a question"
+              placeholder="Ask about any provider, title, feature, or workflow…"
+              value={inputValue}
+              onChange={e => setInputValue(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  askQuestion();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="baze-assistant-send"
+              onClick={() => askQuestion()}
+            >
+              <Send size={13} />
+              Ask
+            </button>
+          </form>
         </aside>
       )}
     </>

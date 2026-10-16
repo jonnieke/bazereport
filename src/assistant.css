@@ -314,37 +314,30 @@
   color: #fff;
 }
 
-/* Quick Starter Prompt Chips */
-.baze-starter-prompts {
+/* Quick Starter Prompt Strip */
+.baze-starter-strip {
   display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding-top: 4px;
-}
-
-.baze-starter-label {
-  font-size: 10px;
-  font-weight: 750;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: #6b7f72;
-}
-
-.baze-starter-grid {
-  display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  padding: 8px 12px;
+  background: #f2f7f3;
+  border-top: 1px solid #e1ebe3;
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
 }
 
 .baze-starter-chip {
-  border: 1px solid #d7e2da;
+  border: 1px solid #cfe0d4;
   background: #fff;
-  color: #2f4b3b;
+  color: #264634;
   font-size: 11px;
   font-weight: 600;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s;
 }
 

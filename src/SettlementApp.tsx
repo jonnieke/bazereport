@@ -958,6 +958,7 @@ export default function SettlementApp() {
           {showHistory && tab !== 'summaries' && !w.providers.some(p => p.id === providerId && isOnfon(p)) && !invalidRange && (
             <Suspense fallback={<Empty>Loading recorded workbook actuals…</Empty>}>
               <WorkbookHistoryReport
+                workspace={w}
                 startDate={startDate}
                 endDate={tab === 'history' ? endDate : period.historyEnd}
                 providerId={providerId}
