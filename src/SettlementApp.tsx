@@ -55,7 +55,7 @@ import { ProviderPaymentTracker } from './components/settlement/ProviderPaymentT
 import { PAYOUT_START_MONTH } from './services/payoutBalances';
 import { WorkspaceAccessManager } from './components/settlement/WorkspaceAccessManager';
 import { PlatformAssistant } from './components/settlement/PlatformAssistant';
-import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable } from './components/settlement/WorkspaceUI';
+import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable, type EpisodeBreakdownItem } from './components/settlement/WorkspaceUI';
 import { formatDisplayMonth, getMonthDateRange, getMonthLastDay, isValidMonthKey } from './utils/dateUtils';
 
 const WorkbookHistoryReport = lazy(() => import('./components/settlement/WorkbookHistoryReport'));
@@ -303,10 +303,45 @@ export default function SettlementApp() {
 
   const w = workspace;
   const catalog = allResult.catalog;
+  const titleIdByContentKey = new Map<string, string>();
+  for (const t of catalog) {
+    for (const n of [t.name, ...t.aliases]) {
+      titleIdByContentKey.set(titleKey(n), t.id);
+    }
+  }
+  const buildEpisodeMap = (records: typeof result.records, fromDate: string, toDate: string) => {
+    const byTitle = new Map<string, Map<string, EpisodeBreakdownItem>>();
+    for (const r of records) {
+      if ((fromDate && r.date < fromDate) || (toDate && r.date > toDate)) continue;
+      const tid = titleIdByContentKey.get(titleKey(r.content));
+      if (!tid) continue;
+      const epTrim = r.episodeTitle?.trim() || '';
+      if (!epTrim || epTrim.toLowerCase() === 'full episode' || titleKey(epTrim) === titleKey(r.content)) continue;
+      let epMap = byTitle.get(tid);
+      if (!epMap) {
+        epMap = new Map();
+        byTitle.set(tid, epMap);
+      }
+      const existing = epMap.get(epTrim) ?? { title: epTrim, totalViews: 0, qualifiedViews: 0 };
+      existing.totalViews += r.totalViews;
+      existing.qualifiedViews += r.qualifiedViews;
+      epMap.set(epTrim, existing);
+    }
+    const out: Record<string, EpisodeBreakdownItem[]> = {};
+    for (const [tid, epMap] of byTitle) {
+      out[tid] = [...epMap.values()].sort((a, b) => b.qualifiedViews - a.qualifiedViews || a.title.localeCompare(b.title));
+    }
+    return out;
+  };
+  const episodesByTitleId = buildEpisodeMap(result.records, uploadStart, endDate);
+  const allEpisodesByTitleId = buildEpisodeMap(allResult.records, '', '');
   const sortedProviders = w.providers.filter(p => !p.deletedAt).sort((a, b) => a.name.localeCompare(b.name));
   const reportProviders = showHistory ? [...w.providers].sort((a, b) => a.name.localeCompare(b.name)) : sortedProviders;
   const selectedRows = result.visibleRows;
-  const displayedRows = selectedRows.filter(r => `${r.title} ${r.provider}`.toLowerCase().includes(query.toLowerCase()));
+  const displayedRows = selectedRows.filter(r => {
+    const epNames = (episodesByTitleId[r.titleId] ?? []).map(ep => ep.title).join(' ');
+    return `${r.title} ${r.provider} ${epNames}`.toLowerCase().includes(query.toLowerCase());
+  });
   const selectedProvider = w.providers.find(p => p.id === providerId && !p.deletedAt);
   const selectedGross = total(selectedRows, 'grossCents');
   const selectedPayout = total(selectedRows.filter(r => r.providerId), 'payoutCents');
@@ -1125,8 +1160,57 @@ export default function SettlementApp() {
                             </td>
                           </tr>
                         ))}
+                        {result.unassigned.length > 0 && (
+                          <tr key="unassigned-summary">
+                            <td>
+                              <strong>Unassigned titles ({result.unassigned.length})</strong>
+                              <small>
+                                {result.unassigned
+                                  .slice(0, 4)
+                                  .map(u => u.title)
+                                  .join(', ')}
+                                {result.unassigned.length > 4 ? ` +${result.unassigned.length - 4} more` : ''}
+                              </small>
+                            </td>
+                            <td className="numeric">{result.unassigned.length}</td>
+                            <td className="numeric">
+                              {result.unassigned.reduce((n, r) => n + r.qualifiedViews, 0).toLocaleString()}
+                            </td>
+                            <td className="numeric">{money(unassignedGross)}</td>
+                            <td className="numeric payout">Held unassigned</td>
+                            <td>
+                              <button
+                                className="text-button"
+                                onClick={() => {
+                                  setProviderId('unassigned');
+                                  setTab('reports');
+                                }}
+                              >
+                                View titles
+                                <ArrowRight size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
+                  </div>
+                ) : result.unassigned.length ? (
+                  <div className="form-stack">
+                    <p className="panel-description">
+                      No assigned providers have consumption in this period, but <strong>{result.unassigned.length}</strong> unassigned title{result.unassigned.length === 1 ? '' : 's'} ({result.unassigned.map(u => u.title).join(', ')}) recorded views.
+                    </p>
+                    <div>
+                      <button
+                        className="button secondary"
+                        onClick={() => {
+                          setReconcileScope('period');
+                          setTab('reconcile');
+                        }}
+                      >
+                        Assign in Reconcile
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <Empty>No assigned titles have consumption in this period.</Empty>
@@ -1209,7 +1293,7 @@ export default function SettlementApp() {
                 <label className="search-field">
                   <Search size={16} />
                   <input
-                    placeholder="Find a title…"
+                    placeholder="Find a title or episode…"
                     aria-label="Search report titles"
                     value={query}
                     onChange={e => setQuery(e.target.value)}
@@ -1236,7 +1320,13 @@ export default function SettlementApp() {
                   {statementInputError}
                 </p>
               )}
-              <TitleTable rows={displayedRows} providers={sortedProviders} catalog={catalog} />
+              <TitleTable
+                rows={displayedRows}
+                providers={sortedProviders}
+                catalog={catalog}
+                episodesByTitleId={episodesByTitleId}
+                searchQuery={query}
+              />
             </Panel>
           )}
 
@@ -1295,6 +1385,7 @@ export default function SettlementApp() {
                   onAlias={canEdit ? matchAlias : undefined}
                   providers={sortedProviders}
                   catalog={catalog}
+                  episodesByTitleId={reconcileScope === 'all' ? allEpisodesByTitleId : episodesByTitleId}
                 />
               </Panel>
             );
@@ -1371,11 +1462,37 @@ export default function SettlementApp() {
                       </tr>
                     </thead>
                     <tbody>
-                      {w.imports.map(i => (
+                      {w.imports.map(i => {
+                        const distinctContents = [...new Set(i.records.map(r => r.content.trim()))].sort((a, b) => a.localeCompare(b));
+                        const distinctEpisodes = [
+                          ...new Set(
+                            i.records
+                              .map(r => ({ c: r.content.trim(), e: r.episodeTitle?.trim() || '' }))
+                              .filter(x => x.e && x.e.toLowerCase() !== 'full episode' && titleKey(x.e) !== titleKey(x.c))
+                              .map(x => `${x.e} (${x.c})`)
+                          ),
+                        ].sort((a, b) => a.localeCompare(b));
+                        return (
                         <tr key={i.id}>
                           <td>
                             <strong>{i.name}</strong>
                             <small>SHA-256 {i.sha256.slice(0, 16)}…</small>
+                            <details style={{ marginTop: '4px', fontSize: '11px', color: '#526959' }}>
+                              <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
+                                {distinctContents.length} content title{distinctContents.length === 1 ? '' : 's'}
+                                {distinctEpisodes.length > 0 ? ` · ${distinctEpisodes.length} episode${distinctEpisodes.length === 1 ? '' : 's'}` : ''}
+                              </summary>
+                              <div style={{ marginTop: '4px', paddingLeft: '8px', borderLeft: '2px solid #dce4dd', maxHeight: '140px', overflowY: 'auto' }}>
+                                <div>
+                                  <strong>Content:</strong> {distinctContents.join(', ')}
+                                </div>
+                                {distinctEpisodes.length > 0 && (
+                                  <div style={{ marginTop: '4px' }}>
+                                    <strong>Episodes:</strong> {distinctEpisodes.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            </details>
                           </td>
                           <td>
                             {i.startDate}
@@ -1384,14 +1501,36 @@ export default function SettlementApp() {
                           <td className="numeric">{i.records.length}</td>
                           <td className="numeric">{i.records.reduce((n, r) => n + r.qualifiedViews, 0).toLocaleString()}</td>
                           <td>
-                            {canEdit && (
-                              <button className="text-button danger" onClick={() => setRemoveImport(i)}>
-                                Remove
+                            <div className="row-actions">
+                              <button
+                                className="text-button"
+                                onClick={() => {
+                                  if (i.startDate.slice(0, 7) === i.endDate.slice(0, 7)) {
+                                    const range = getMonthDateRange(i.startDate.slice(0, 7));
+                                    setStartDate(range.startDate);
+                                    setEndDate(range.endDate);
+                                  } else {
+                                    setStartDate(i.startDate);
+                                    setEndDate(i.endDate);
+                                  }
+                                  setReportSource(i.endDate < UPLOAD_WORKFLOW_START ? 'uploads' : 'auto');
+                                  setProviderId('');
+                                  setQuery('');
+                                  setTab('reports');
+                                }}
+                              >
+                                View in reports
                               </button>
-                            )}
+                              {canEdit && (
+                                <button className="text-button danger" onClick={() => setRemoveImport(i)}>
+                                  Remove
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1565,6 +1704,10 @@ export default function SettlementApp() {
             <p>
               {pendingImport.startDate} to {pendingImport.endDate}
             </p>
+            <div style={{ fontSize: '11px', color: '#354b3b', background: '#f5f8f5', padding: '8px 10px', borderRadius: '6px', maxHeight: '110px', overflowY: 'auto' }}>
+              <strong>Content titles in file ({new Set(pendingImport.records.map(r => r.content.trim())).size}):</strong>{' '}
+              {[...new Set(pendingImport.records.map(r => r.content.trim()))].sort((a, b) => a.localeCompare(b)).join(', ')}
+            </div>
             {importCheck.duplicateFile && <div className="alert warning">This exact file is already in the workspace.</div>}
             {importCheck.conflicts.length > 0 && (
               <div className="alert error">
@@ -1576,7 +1719,7 @@ export default function SettlementApp() {
               </div>
             )}
             <p className="muted">
-              The report is added to the existing library. New titles appear in Reconciliation unless they match a catalog name
+              The report is added to the existing library and the active reporting period will switch to match this report. New titles appear in Reconciliation unless they match a catalog name
               or alias. Affected months must be reconfirmed complete.
             </p>
             <button
@@ -1596,8 +1739,19 @@ export default function SettlementApp() {
                   }
                   return { ...previous, imports: [...previous.imports, incoming], monthlyPools: pools };
                 });
+                if (incoming.startDate.slice(0, 7) === incoming.endDate.slice(0, 7)) {
+                  const range = getMonthDateRange(incoming.startDate.slice(0, 7));
+                  setStartDate(range.startDate);
+                  setEndDate(range.endDate);
+                } else {
+                  setStartDate(incoming.startDate);
+                  setEndDate(incoming.endDate);
+                }
+                setReportSource(incoming.endDate < UPLOAD_WORKFLOW_START ? 'uploads' : 'auto');
+                setProviderId('');
+                setQuery('');
                 setPendingImport(null);
-                setTab('imports');
+                setTab('reports');
               }}
             >
               Import {importCheck.newRows} new rows

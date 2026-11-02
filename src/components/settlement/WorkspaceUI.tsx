@@ -101,22 +101,34 @@ export function DownloadButton({
   );
 }
 
+export type EpisodeBreakdownItem = {
+  title: string;
+  totalViews: number;
+  qualifiedViews: number;
+};
+
 export function TitleTable({
   rows,
   onProvider,
   providers,
   catalog,
   onAlias,
+  episodesByTitleId,
+  searchQuery = '',
 }: {
   rows: TitleAllocation[];
   onProvider?: (id: string, providerId: string | null) => void;
   providers: SettlementProvider[];
   catalog: CatalogTitle[];
   onAlias?: (sourceId: string, targetId: string) => void;
+  episodesByTitleId?: Record<string, EpisodeBreakdownItem[]>;
+  searchQuery?: string;
 }) {
   if (!rows.length) {
     return <Empty>No titles match this reporting period and selection.</Empty>;
   }
+
+  const cleanQuery = searchQuery.trim().toLowerCase();
 
   return (
     <div className="table-scroll">
@@ -133,10 +145,37 @@ export function TitleTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {rows.map((r) => {
+            const episodes = episodesByTitleId?.[r.titleId] ?? [];
+            const matchingEpisodes = cleanQuery
+              ? episodes.filter((ep) => ep.title.toLowerCase().includes(cleanQuery))
+              : [];
+            return (
             <tr key={r.titleId}>
               <td>
                 <strong>{r.title}</strong>
+                {matchingEpisodes.length > 0 && (
+                  <small style={{ display: 'block', color: '#1b6e3c', fontWeight: 600, marginTop: '2px' }}>
+                    Matched episode{matchingEpisodes.length === 1 ? '' : 's'}:{' '}
+                    {matchingEpisodes
+                      .map((ep) => `${ep.title} (${ep.qualifiedViews.toLocaleString()} qualified / ${ep.totalViews.toLocaleString()} views)`)
+                      .join(' · ')}
+                  </small>
+                )}
+                {episodes.length > 0 && (
+                  <details style={{ marginTop: '4px', fontSize: '11px', color: '#526959' }}>
+                    <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
+                      {episodes.length} episode{episodes.length === 1 ? '' : 's'} in report
+                    </summary>
+                    <div style={{ marginTop: '4px', paddingLeft: '8px', borderLeft: '2px solid #dce4dd', display: 'grid', gap: '2px' }}>
+                      {episodes.map((ep) => (
+                        <div key={ep.title}>
+                          <span>{ep.title}</span> — <strong>{ep.qualifiedViews.toLocaleString()}</strong> qualified ({ep.totalViews.toLocaleString()} total)
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 {r.missingMonths.length > 0 && (
                   <small className="warning-text">
                     Missing revenue: {r.missingMonths.join(', ')}
@@ -193,7 +232,8 @@ export function TitleTable({
                 {r.providerId ? money(r.payoutCents) : 'Held unassigned'}
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>
