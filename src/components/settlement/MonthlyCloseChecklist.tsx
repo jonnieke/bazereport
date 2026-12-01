@@ -500,7 +500,11 @@ export function MonthlyCloseChecklist({
                                       payment.status === 'paid' ? 'green' : 'amber'
                                     }`}
                                   >
-                                    {payment.status === 'paid' ? 'Paid' : 'Pending payment'}
+                                    {payment.status === 'paid'
+                                      ? 'Paid'
+                                      : payment.status === 'partial'
+                                        ? 'Partially paid'
+                                        : 'Pending payment'}
                                   </span>
                                 </td>
                               </tr>

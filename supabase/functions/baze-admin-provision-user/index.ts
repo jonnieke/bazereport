@@ -8,16 +8,19 @@ const allowedOrigins = new Set([
 function isOriginAllowed(origin: string): boolean {
   if (!origin) return true;
   if (allowedOrigins.has(origin)) return true;
-  if (/^https:\/\/[a-z0-9-.]+\.vercel\.app$/i.test(origin)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
-  return false;
+  const extra = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  return extra.includes(origin);
 }
 
 Deno.serve(async (request: Request) => {
   const origin = request.headers.get('origin') ?? '';
   if (!isOriginAllowed(origin)) return new Response('Origin not allowed', { status: 403 });
   const corsHeaders = {
-    'Access-Control-Allow-Origin': origin || '*',
+    ...(origin ? { 'Access-Control-Allow-Origin': origin } : {}),
     'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Vary': 'Origin',
@@ -58,27 +61,33 @@ Deno.serve(async (request: Request) => {
     if (membershipError) throw membershipError;
     if (membership?.role !== 'admin') return Response.json({ error: 'Administrator access is required.' }, { status: 403, headers: corsHeaders });
 
+    const { error: authError } = await serviceClient.auth.admin.createUser({
+      email: normalizedEmail,
+      password,
+      email_confirm: true,
+    });
+    if (authError) {
+      const msg = authError.message.toLowerCase();
+      if (msg.includes('already') || msg.includes('registered') || msg.includes('exists') || authError.status === 422) {
+        return Response.json(
+          {
+            error:
+              'An account with this email already exists. Save their access role without creating a new account, and have them sign in or use password reset.',
+          },
+          { status: 409, headers: corsHeaders }
+        );
+      }
+      throw authError;
+    }
+
     // Save the email allowlist and Baze role using the caller's JWT so the database
-    // RPC repeats its own administrator check. The auth trigger attaches the user.
+    // RPC repeats its own administrator check.
     const { error: roleError } = await userClient.rpc('baze_provision_workspace_access', {
       workspace_id,
       member_email: normalizedEmail,
       access_role,
     });
     if (roleError) throw roleError;
-
-    let existingUser = null;
-    for (let page = 1; page <= 10; page += 1) {
-      const { data, error } = await serviceClient.auth.admin.listUsers({ page, perPage: 1000 });
-      if (error) throw error;
-      existingUser = data.users.find(user => user.email?.toLowerCase() === normalizedEmail) ?? null;
-      if (existingUser || data.users.length < 1000) break;
-    }
-
-    const { error: authError } = existingUser
-      ? await serviceClient.auth.admin.updateUserById(existingUser.id, { password, email_confirm: true })
-      : await serviceClient.auth.admin.createUser({ email: normalizedEmail, password, email_confirm: true });
-    if (authError) throw authError;
 
     return Response.json({ ok: true }, { status: 200, headers: corsHeaders });
   } catch (error) {

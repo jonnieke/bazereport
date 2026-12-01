@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { EmailOtpType, Session } from '@supabase/supabase-js';
 import { cloudConfigured, supabase } from './services/cloudClient';
+import { resetCloudStorageSession } from './services/cloudStorage';
 import SettlementApp from './SettlementApp';
 
 const emailOtpTypes: EmailOtpType[] = [
@@ -32,6 +33,7 @@ export default function CloudEntry() {
   const [setup, setSetup] = useState(isPasswordSetupCallback);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const previousUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!supabase) {
@@ -70,6 +72,7 @@ export default function CloudEntry() {
     initialSession
       .then(({ data, error }) => {
         if (active) {
+          previousUserIdRef.current = data.session?.user?.id ?? null;
           setSession(data.session);
           setReady(true);
           if (error) setMessage(error.message);
@@ -86,6 +89,15 @@ export default function CloudEntry() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, next) => {
       if (active) {
+        const nextUserId = next?.user?.id ?? null;
+        if (
+          event === 'SIGNED_OUT' ||
+          next === null ||
+          (previousUserIdRef.current && previousUserIdRef.current !== nextUserId)
+        ) {
+          resetCloudStorageSession();
+        }
+        previousUserIdRef.current = nextUserId;
         setSession(next);
         setReady(true);
         if (event === 'PASSWORD_RECOVERY') setSetup(true);

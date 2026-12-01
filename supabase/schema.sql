@@ -111,7 +111,7 @@ end $$;
 revoke all on function baze_private.capture_revision() from public, anon, authenticated;
 create trigger capture_workspace_revision before insert or update on public.baze_workspaces for each row execute function baze_private.capture_revision();
 
--- Invoker rights enforce the same RLS and column privileges as the signed-in caller.
+-- Security-definer RPC verifies caller membership and role before writing.
 create function public.baze_save_workspace(workspace_id uuid, expected_revision integer, next_payload jsonb)
 returns integer language plpgsql security definer set search_path = '' as $$
 declare saved_revision integer;
@@ -145,12 +145,6 @@ insert into baze_private.workspace_access_provisions(workspace_id, email, role)
 select m.workspace_id, lower(u.email), m.role from public.baze_workspace_members m
 join auth.users u on u.id=m.user_id where m.role='admin' and u.email is not null
 on conflict (workspace_id, email) do nothing;
-insert into baze_private.workspace_access_provisions(workspace_id, email, role)
-select w.id, seed.email, 'admin' from public.baze_workspaces w
-cross join (values ('cmuthoni@onfonmedia.com'), ('gsemo@onfonmedia.com')) as seed(email)
-where exists (select 1 from public.baze_workspace_members m join auth.users u on u.id=m.user_id
-  where m.workspace_id=w.id and lower(u.email)='pkariuki@onfonmedia.com' and m.role='admin')
-on conflict (workspace_id, email) do update set role=excluded.role;
 insert into public.baze_workspace_members(workspace_id, user_id, role)
 select p.workspace_id, u.id, p.role from baze_private.workspace_access_provisions p
 join auth.users u on lower(u.email)=p.email
@@ -173,22 +167,90 @@ for each row execute function baze_private.attach_provisioned_workspace_user();
 
 create or replace function public.baze_provision_workspace_access(workspace_id uuid, member_email text, access_role text)
 returns void language plpgsql security definer set search_path = '' as $$
-declare normalized_email text := lower(btrim(member_email));
+#variable_conflict use_column
+declare
+  normalized_email text := lower(btrim(member_email));
+  target_user_id uuid;
+  existing_role text;
+  admin_count integer;
 begin
-  if auth.uid() is null or not exists (select 1 from public.baze_workspace_members m
-    where m.workspace_id=baze_provision_workspace_access.workspace_id and m.user_id=auth.uid() and m.role='admin')
-  then raise exception 'Administrator access is required to manage workspace access'; end if;
-  if normalized_email='' or normalized_email not like '%@%' or access_role not in ('admin','editor','view_only')
-  then raise exception 'Enter a valid email and choose admin, editor, or view-only access'; end if;
-  insert into baze_private.workspace_access_provisions(workspace_id,email,role)
-  values (baze_provision_workspace_access.workspace_id,normalized_email,access_role)
-  on conflict (workspace_id,email) do update set role=excluded.role,provisioned_at=now();
-  insert into public.baze_workspace_members(workspace_id,user_id,role)
-  select baze_provision_workspace_access.workspace_id,u.id,access_role from auth.users u where lower(u.email)=normalized_email
-  on conflict (workspace_id,user_id) do update set role=excluded.role;
+  if auth.uid() is null or not exists (
+    select 1 from public.baze_workspace_members m
+    where m.workspace_id = baze_provision_workspace_access.workspace_id
+      and m.user_id = auth.uid() and m.role = 'admin'
+  ) then raise exception 'Administrator access is required to manage workspace access'; end if;
+  if normalized_email = '' or normalized_email not like '%@%'
+      or access_role not in ('admin', 'editor', 'view_only') then
+    raise exception 'Enter a valid email and choose admin, editor, or view-only access';
+  end if;
+
+  select u.id into target_user_id from auth.users u where lower(u.email) = normalized_email;
+  select m.role into existing_role from public.baze_workspace_members m
+  where m.workspace_id = baze_provision_workspace_access.workspace_id and m.user_id = target_user_id;
+  if existing_role = 'admin' and access_role <> 'admin' then
+    perform 1 from public.baze_workspaces w where w.id = baze_provision_workspace_access.workspace_id for update;
+    if not exists (
+      select 1 from public.baze_workspace_members m
+      where m.workspace_id = baze_provision_workspace_access.workspace_id
+        and m.user_id = auth.uid() and m.role = 'admin'
+    ) then raise exception 'Administrator access is required to manage workspace access'; end if;
+    select count(*) into admin_count from public.baze_workspace_members m
+    where m.workspace_id = baze_provision_workspace_access.workspace_id and m.role = 'admin';
+    if admin_count <= 1 then raise exception 'At least one administrator must remain in the workspace'; end if;
+  end if;
+
+  insert into baze_private.workspace_access_provisions(workspace_id, email, role)
+  values (baze_provision_workspace_access.workspace_id, normalized_email, access_role)
+  on conflict on constraint workspace_access_provisions_pkey do update
+  set role = excluded.role, provisioned_at = now();
+
+  insert into public.baze_workspace_members(workspace_id, user_id, role)
+  select baze_provision_workspace_access.workspace_id, u.id, access_role
+  from auth.users u where lower(u.email) = normalized_email
+  on conflict on constraint baze_workspace_members_pkey do update
+  set role = excluded.role;
 end $$;
-revoke all on function public.baze_provision_workspace_access(uuid,text,text) from public,anon;
-grant execute on function public.baze_provision_workspace_access(uuid,text,text) to authenticated;
+revoke all on function public.baze_provision_workspace_access(uuid, text, text) from public, anon;
+grant execute on function public.baze_provision_workspace_access(uuid, text, text) to authenticated;
+
+create or replace function public.baze_remove_workspace_access(workspace_id uuid, member_email text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  normalized_email text := lower(btrim(member_email));
+  target_user_id uuid;
+  target_role text;
+  admin_count integer;
+begin
+  if auth.uid() is null then raise exception 'Administrator access is required to manage workspace access'; end if;
+  perform 1 from public.baze_workspaces w where w.id = baze_remove_workspace_access.workspace_id for update;
+  if not found then raise exception 'Workspace could not be found'; end if;
+  if not exists (
+    select 1 from public.baze_workspace_members m
+    where m.workspace_id = baze_remove_workspace_access.workspace_id
+      and m.user_id = auth.uid() and m.role = 'admin'
+  ) then raise exception 'Administrator access is required to manage workspace access'; end if;
+  if normalized_email = '' or normalized_email not like '%@%' then raise exception 'Enter a valid email address'; end if;
+
+  select u.id into target_user_id from auth.users u where lower(u.email) = normalized_email;
+  if target_user_id = auth.uid() then raise exception 'You cannot remove your own workspace access'; end if;
+  select p.role into target_role from baze_private.workspace_access_provisions p
+  where p.workspace_id = baze_remove_workspace_access.workspace_id and p.email = normalized_email;
+  if target_role is null then raise exception 'No provisioned workspace access exists for this email'; end if;
+  if target_role = 'admin' then
+    select count(*) into admin_count from public.baze_workspace_members m
+    where m.workspace_id = baze_remove_workspace_access.workspace_id and m.role = 'admin';
+    if admin_count <= 1 then raise exception 'At least one administrator must remain in the workspace'; end if;
+  end if;
+
+  if target_user_id is not null then
+    delete from public.baze_workspace_members m
+    where m.workspace_id = baze_remove_workspace_access.workspace_id and m.user_id = target_user_id;
+  end if;
+  delete from baze_private.workspace_access_provisions p
+  where p.workspace_id = baze_remove_workspace_access.workspace_id and p.email = normalized_email;
+end $$;
+revoke all on function public.baze_remove_workspace_access(uuid, text) from public, anon;
+grant execute on function public.baze_remove_workspace_access(uuid, text) to authenticated;
 
 create or replace function public.baze_list_workspace_access(workspace_id uuid)
 returns table(member_email text, access_role text, account_status text)

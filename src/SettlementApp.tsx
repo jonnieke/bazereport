@@ -27,6 +27,7 @@ import type {
   ProviderStatement,
   SettlementProvider,
   SettlementWorkspace,
+  VideoRecord,
 } from './types/settlement';
 import {
   calculateSettlement,
@@ -37,6 +38,7 @@ import {
   recordKey,
   sha256,
   titleKey,
+  uniqueRecords,
 } from './services/settlementEngine';
 import { parseCsvContent } from './services/csvParser';
 import { getWorkspaceAccessRole, loadWorkspace, saveWorkspace } from './services/settlementStorage';
@@ -46,7 +48,13 @@ import { reportingPeriod, UPLOAD_WORKFLOW_START } from './services/reportingPeri
 import { validateWorkbookReview, type WorkbookReview } from './services/workbookReviews';
 import { canonicalJson } from './services/canonicalJson';
 import { supabase, workspaceId } from './services/cloudClient';
-import { downloadFile, statementPdf, titleReportCsv } from './services/settlementExports';
+import {
+  buildTitleEngagementSummary,
+  detailedEngagementReportCsv,
+  downloadFile,
+  statementPdf,
+  titleReportCsv,
+} from './services/settlementExports';
 import { deleteProviderAccount, restoreProviderAccount } from './services/providerLifecycle';
 import { CatalogManager } from './components/settlement/CatalogManager';
 import { RevenueManager } from './components/settlement/RevenueManager';
@@ -56,7 +64,7 @@ import { PAYOUT_START_MONTH } from './services/payoutBalances';
 import { WorkspaceAccessManager } from './components/settlement/WorkspaceAccessManager';
 import { PlatformAssistant } from './components/settlement/PlatformAssistant';
 import { Dialog, DownloadButton, Empty, Panel, StepLink, TitleTable, type EpisodeBreakdownItem } from './components/settlement/WorkspaceUI';
-import { formatDisplayMonth, getMonthDateRange, getMonthLastDay, isValidMonthKey } from './utils/dateUtils';
+import { formatDisplayMonth, getMonthDateRange, getMonthLastDay, isValidIsoDate, isValidMonthKey } from './utils/dateUtils';
 
 const WorkbookHistoryReport = lazy(() => import('./components/settlement/WorkbookHistoryReport'));
 const RevenueSummaryReport = lazy(() => import('./components/settlement/RevenueSummaryReport'));
@@ -142,6 +150,80 @@ const labels: Record<Tab, string> = {
 const total = (rows: { grossCents: number | null; payoutCents: number | null }[], field: 'grossCents' | 'payoutCents') =>
   rows.some(r => r[field] === null) ? null : rows.reduce((n, r) => n + (r[field] ?? 0), 0);
 
+function buildEpisodeMap(
+  records: VideoRecord[],
+  titleIdByContentKey: Map<string, string>,
+  fromDate: string,
+  toDate: string
+): Record<string, EpisodeBreakdownItem[]> {
+  type EpAcc = {
+    title: string;
+    totalViews: number;
+    qualifiedViews: number;
+    belowThreshold: number;
+    watchSeconds: number;
+    maxDurationSec: number;
+    weightedEngagement: number;
+    dates: Set<string>;
+    firstDate: string;
+    lastDate: string;
+  };
+  const byTitle = new Map<string, Map<string, EpAcc>>();
+  for (const r of records) {
+    if ((fromDate && r.date < fromDate) || (toDate && r.date > toDate)) continue;
+    const tid = titleIdByContentKey.get(titleKey(r.content));
+    if (!tid) continue;
+    const epTrim = r.episodeTitle?.trim() || '';
+    if (!epTrim || epTrim.toLowerCase() === 'full episode' || titleKey(epTrim) === titleKey(r.content)) continue;
+    let epMap = byTitle.get(tid);
+    if (!epMap) {
+      epMap = new Map();
+      byTitle.set(tid, epMap);
+    }
+    const existing = epMap.get(epTrim) ?? {
+      title: epTrim,
+      totalViews: 0,
+      qualifiedViews: 0,
+      belowThreshold: 0,
+      watchSeconds: 0,
+      maxDurationSec: 0,
+      weightedEngagement: 0,
+      dates: new Set<string>(),
+      firstDate: r.date,
+      lastDate: r.date,
+    };
+    existing.totalViews += r.totalViews;
+    existing.qualifiedViews += r.qualifiedViews;
+    existing.belowThreshold += r.belowThreshold;
+    existing.watchSeconds += r.totalViews * (r.avgDuration || 0);
+    if ((r.maxDuration || 0) > existing.maxDurationSec) existing.maxDurationSec = r.maxDuration || 0;
+    existing.weightedEngagement += r.totalViews * (r.engagementRate || 0);
+    existing.dates.add(r.date);
+    if (r.date < existing.firstDate) existing.firstDate = r.date;
+    if (r.date > existing.lastDate) existing.lastDate = r.date;
+    epMap.set(epTrim, existing);
+  }
+  const out: Record<string, EpisodeBreakdownItem[]> = {};
+  for (const [tid, epMap] of byTitle) {
+    out[tid] = [...epMap.values()]
+      .map(ep => ({
+        title: ep.title,
+        totalViews: ep.totalViews,
+        qualifiedViews: ep.qualifiedViews,
+        belowThreshold: ep.belowThreshold,
+        avgDurationSec: ep.totalViews > 0 ? Number((ep.watchSeconds / ep.totalViews).toFixed(2)) : 0,
+        maxDurationSec: ep.maxDurationSec,
+        totalWatchSeconds: Math.round(ep.watchSeconds),
+        engagementRatePct: ep.totalViews > 0 ? Number((ep.weightedEngagement / ep.totalViews).toFixed(1)) : 0,
+        activeDays: ep.dates.size,
+        firstDate: ep.firstDate,
+        lastDate: ep.lastDate,
+      }))
+      .sort((a, b) => b.qualifiedViews - a.qualifiedViews || a.title.localeCompare(b.title));
+  }
+  return out;
+}
+
 const cloneSeed = () => structuredClone(seed) as SettlementWorkspace;
 
 export default function SettlementApp() {
@@ -210,6 +292,16 @@ export default function SettlementApp() {
           setCanEdit(role === 'admin' || role === 'editor');
           setCanManageAccess(role === 'admin');
           setWorkspace(w);
+          const hasSept = w.imports.some(imp => imp.records.some(r => r.date.startsWith('2026-09')));
+          if (!hasSept && w.imports.length > 0) {
+            const months = w.imports.flatMap(imp => imp.records.map(r => r.date.slice(0, 7))).sort();
+            const latestMonth = months.at(-1);
+            if (latestMonth && isValidMonthKey(latestMonth)) {
+              const range = getMonthDateRange(latestMonth);
+              setStartDate(range.startDate);
+              setEndDate(range.endDate);
+            }
+          }
         }
       })
       .catch(e => {
@@ -279,6 +371,87 @@ export default function SettlementApp() {
     [workspace, uploadStart, endDate, providerId]
   );
 
+  const titleIdByContentKey = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!allResult) return map;
+    for (const t of allResult.catalog) {
+      for (const n of [t.name, ...t.aliases]) {
+        map.set(titleKey(n), t.id);
+      }
+    }
+    return map;
+  }, [allResult]);
+
+  const episodesByTitleId = useMemo(
+    () => (result ? buildEpisodeMap(result.records, titleIdByContentKey, uploadStart, endDate) : {}),
+    [result, titleIdByContentKey, uploadStart, endDate]
+  );
+
+  const allEpisodesByTitleId = useMemo(
+    () => (allResult ? buildEpisodeMap(allResult.records, titleIdByContentKey, '', '') : {}),
+    [allResult, titleIdByContentKey]
+  );
+
+  const engagementByTitleId = useMemo(
+    () => (result && allResult ? buildTitleEngagementSummary(result.records, allResult.catalog, uploadStart, endDate) : {}),
+    [result, allResult, uploadStart, endDate]
+  );
+
+  const sortedProviders = useMemo(
+    () => (workspace ? workspace.providers.filter(p => !p.deletedAt).sort((a, b) => a.name.localeCompare(b.name)) : []),
+    [workspace]
+  );
+
+  const providerSummaries = useMemo(
+    () =>
+      result
+        ? sortedProviders
+            .map(p => {
+              const rows = result.rows.filter(r => r.providerId === p.id);
+              return {
+                p,
+                rows,
+                views: rows.reduce((n, r) => n + r.qualifiedViews, 0),
+                gross: total(rows, 'grossCents'),
+                payout: total(rows, 'payoutCents'),
+              };
+            })
+            .filter(p => p.rows.length)
+            .sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0))
+        : [],
+    [sortedProviders, result]
+  );
+
+  const reconciliationRequests = useMemo(() => {
+    if (!workspace || !allResult) return [];
+    return [
+      ...new Set([...Object.keys(workspace.monthlyPools), ...allResult.months.map(m => m.month)]),
+    ]
+      .filter(month => month >= PAYOUT_START_MONTH)
+      .sort()
+      .flatMap(month => {
+        const allocation = allResult.months.find(m => m.month === month);
+        const pool = workspace.monthlyPools[month];
+        const reasons: string[] = [];
+        if (!allocation) {
+          reasons.push('No consumption CSV has been uploaded for this reporting month.');
+        } else {
+          if (allocation.reconciliationIssue) {
+            reasons.push('A positive revenue pool has no qualifying views in the uploaded CSVs.');
+          }
+          if (pool?.controlViews !== null && pool?.controlViews !== undefined && pool.controlViews !== allocation.qualifiedViews) {
+            reasons.push(
+              `Uploaded qualified views (${allocation.qualifiedViews.toLocaleString()}) do not match the control total (${pool.controlViews.toLocaleString()}).`
+            );
+          }
+          if (!pool?.complete) {
+            reasons.push('Consumption CSVs are uploaded but the monthly set has not yet been confirmed.');
+          }
+        }
+        return reasons.length ? [{ month, reasons }] : [];
+      });
+  }, [workspace, allResult]);
+
   if (__BAZE_CLOUD__ && storageBlocked && !workspace) {
     return (
       <div className="loading-screen">
@@ -303,39 +476,6 @@ export default function SettlementApp() {
 
   const w = workspace;
   const catalog = allResult.catalog;
-  const titleIdByContentKey = new Map<string, string>();
-  for (const t of catalog) {
-    for (const n of [t.name, ...t.aliases]) {
-      titleIdByContentKey.set(titleKey(n), t.id);
-    }
-  }
-  const buildEpisodeMap = (records: typeof result.records, fromDate: string, toDate: string) => {
-    const byTitle = new Map<string, Map<string, EpisodeBreakdownItem>>();
-    for (const r of records) {
-      if ((fromDate && r.date < fromDate) || (toDate && r.date > toDate)) continue;
-      const tid = titleIdByContentKey.get(titleKey(r.content));
-      if (!tid) continue;
-      const epTrim = r.episodeTitle?.trim() || '';
-      if (!epTrim || epTrim.toLowerCase() === 'full episode' || titleKey(epTrim) === titleKey(r.content)) continue;
-      let epMap = byTitle.get(tid);
-      if (!epMap) {
-        epMap = new Map();
-        byTitle.set(tid, epMap);
-      }
-      const existing = epMap.get(epTrim) ?? { title: epTrim, totalViews: 0, qualifiedViews: 0 };
-      existing.totalViews += r.totalViews;
-      existing.qualifiedViews += r.qualifiedViews;
-      epMap.set(epTrim, existing);
-    }
-    const out: Record<string, EpisodeBreakdownItem[]> = {};
-    for (const [tid, epMap] of byTitle) {
-      out[tid] = [...epMap.values()].sort((a, b) => b.qualifiedViews - a.qualifiedViews || a.title.localeCompare(b.title));
-    }
-    return out;
-  };
-  const episodesByTitleId = buildEpisodeMap(result.records, uploadStart, endDate);
-  const allEpisodesByTitleId = buildEpisodeMap(allResult.records, '', '');
-  const sortedProviders = w.providers.filter(p => !p.deletedAt).sort((a, b) => a.name.localeCompare(b.name));
   const reportProviders = showHistory ? [...w.providers].sort((a, b) => a.name.localeCompare(b.name)) : sortedProviders;
   const selectedRows = result.visibleRows;
   const displayedRows = selectedRows.filter(r => {
@@ -505,13 +645,15 @@ export default function SettlementApp() {
       if (!records.length) throw new Error('The file has no consumption rows.');
       const dates = records.map(r => r.date).sort();
       const period = file.name.match(/(\d{4}-\d{2}-\d{2})-to-(\d{4}-\d{2}-\d{2})/);
+      const parsedStart = period?.[1] && isValidIsoDate(period[1]) ? period[1] : dates[0];
+      const parsedEnd = period?.[2] && isValidIsoDate(period[2]) ? period[2] : dates.at(-1)!;
       const report: ImportedReport = {
         id: crypto.randomUUID(),
         name: file.name,
         sha256: await sha256(bytes),
         importedAt: new Date().toISOString(),
-        startDate: period?.[1] ?? dates[0],
-        endDate: period?.[2] ?? dates.at(-1)!,
+        startDate: parsedStart,
+        endDate: parsedEnd,
         records,
       };
       if (records.some(r => r.date < report.startDate || r.date > report.endDate)) {
@@ -598,47 +740,6 @@ export default function SettlementApp() {
     }
   }
 
-  const providerSummaries = sortedProviders
-    .map(p => {
-      const rows = result.rows.filter(r => r.providerId === p.id);
-      return {
-        p,
-        rows,
-        views: rows.reduce((n, r) => n + r.qualifiedViews, 0),
-        gross: total(rows, 'grossCents'),
-        payout: total(rows, 'payoutCents'),
-      };
-    })
-    .filter(p => p.rows.length)
-    .sort((a, b) => (b.payout ?? 0) - (a.payout ?? 0));
-
-  const reconciliationRequests = [
-    ...new Set([...Object.keys(w.monthlyPools), ...allResult.months.map(m => m.month)]),
-  ]
-    .filter(month => month >= PAYOUT_START_MONTH)
-    .sort()
-    .flatMap(month => {
-      const allocation = allResult.months.find(m => m.month === month);
-      const pool = w.monthlyPools[month];
-      const reasons: string[] = [];
-      if (!allocation) {
-        reasons.push('No consumption CSV has been uploaded for this reporting month.');
-      } else {
-        if (allocation.reconciliationIssue) {
-          reasons.push('A positive revenue pool has no qualifying views in the uploaded CSVs.');
-        }
-        if (pool?.controlViews !== null && pool?.controlViews !== undefined && pool.controlViews !== allocation.qualifiedViews) {
-          reasons.push(
-            `Uploaded qualified views (${allocation.qualifiedViews.toLocaleString()}) do not match the control total (${pool.controlViews.toLocaleString()}).`
-          );
-        }
-        if (!pool?.complete) {
-          reasons.push('Consumption CSVs are uploaded but the monthly set has not yet been confirmed.');
-        }
-      }
-      return reasons.length ? [{ month, reasons }] : [];
-    });
-
   const showReconciliationNotice =
     reconciliationRequests.length > 0 && ['overview', 'reports', 'reconcile', 'revenues', 'imports'].includes(tab);
 
@@ -663,7 +764,13 @@ export default function SettlementApp() {
   const exportCurrent = () =>
     downloadFile(
       `baze-${selectedProvider?.name ?? (providerId === 'unassigned' ? 'unassigned' : 'all-providers')}-${uploadStart}-${endDate}.csv`,
-      titleReportCsv(selectedRows, uploadStart, endDate)
+      titleReportCsv(selectedRows, uploadStart, endDate, engagementByTitleId)
+    );
+
+  const exportDetailedEngagement = () =>
+    downloadFile(
+      `baze-${selectedProvider?.name ?? (providerId === 'unassigned' ? 'unassigned' : 'all-providers')}-detailed-engagement-${uploadStart}-${endDate}.csv`,
+      detailedEngagementReportCsv(result.records, selectedRows, catalog, uploadStart, endDate)
     );
 
   const activeGroupTitle = navGroups.find(g => g.tabs.some(t => t.id === tab))?.title ?? 'Monthly Workflow';
@@ -1266,7 +1373,10 @@ export default function SettlementApp() {
               action={
                 <div className="heading-actions">
                   <DownloadButton onClick={exportCurrent} disabled={invalidRange}>
-                    Export CSV
+                    Summary CSV
+                  </DownloadButton>
+                  <DownloadButton onClick={exportDetailedEngagement} disabled={invalidRange || !selectedRows.length}>
+                    Detailed Engagement CSV
                   </DownloadButton>
                   <button
                     className="button primary"
@@ -1325,6 +1435,7 @@ export default function SettlementApp() {
                 providers={sortedProviders}
                 catalog={catalog}
                 episodesByTitleId={episodesByTitleId}
+                engagementByTitleId={engagementByTitleId}
                 searchQuery={query}
               />
             </Panel>
@@ -1803,12 +1914,22 @@ export default function SettlementApp() {
             </DownloadButton>
             <button
               className="button primary"
+              disabled={!canEdit}
               onClick={() => {
-                setWorkspace(pendingBackup);
+                if (!canEdit) return;
+                const incomingIds = new Set(pendingBackup.statements.map(s => s.id));
+                const missingStatements = w.statements.filter(s => !incomingIds.has(s.id));
+                if (missingStatements.length > 0) {
+                  setError(
+                    `Backup restore blocked: ${missingStatements.length} saved statement(s) in the current workspace are missing from this backup (${missingStatements.map(s => s.id).join(', ')}). Saved statements cannot be removed.`
+                  );
+                  setPendingBackup(null);
+                  return;
+                }
+                update('Restored workspace from backup', () => pendingBackup);
                 setPendingBackup(null);
                 setProviderId('');
                 setActiveStatement(null);
-                setNotice('Workspace restored from backup.');
               }}
             >
               Restore workspace
@@ -1837,14 +1958,41 @@ export default function SettlementApp() {
             <small className="digest">Input SHA-256: {activeStatement.inputDigest}</small>
             <div className="heading-actions">
               <DownloadButton
-                onClick={() =>
+                onClick={() => {
+                  const statementEngagement = buildTitleEngagementSummary(
+                    uniqueRecords(activeStatement.inputs.reports),
+                    activeStatement.inputs.titles,
+                    activeStatement.startDate,
+                    activeStatement.endDate
+                  );
                   downloadFile(
                     `${activeStatement.id}.csv`,
-                    titleReportCsv(activeStatement.rows, activeStatement.startDate, activeStatement.endDate)
+                    titleReportCsv(
+                      activeStatement.rows,
+                      activeStatement.startDate,
+                      activeStatement.endDate,
+                      statementEngagement
+                    )
+                  );
+                }}
+              >
+                Summary CSV
+              </DownloadButton>
+              <DownloadButton
+                onClick={() =>
+                  downloadFile(
+                    `${activeStatement.id}-detailed-engagement.csv`,
+                    detailedEngagementReportCsv(
+                      uniqueRecords(activeStatement.inputs.reports),
+                      activeStatement.rows,
+                      activeStatement.inputs.titles,
+                      activeStatement.startDate,
+                      activeStatement.endDate
+                    )
                   )
                 }
               >
-                CSV
+                Detailed Engagement CSV
               </DownloadButton>
               <DownloadButton onClick={() => void statementPdf(activeStatement).catch(e => setError(e.message))}>
                 PDF

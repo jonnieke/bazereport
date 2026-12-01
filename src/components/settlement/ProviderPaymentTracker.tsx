@@ -143,22 +143,11 @@ export function ProviderPaymentTracker({
     setEditing(null);
   }
 
-  /** Paid/unpaid switch: paying records the full amount due; unpaying removes the record. */
+  /** Paid/unpaid switch: paying opens payment details to require a real reference; unpaying removes the record. */
   function togglePaid(row: PaymentRow, markPaid: boolean) {
     if (markPaid) {
       if (row.dueCents === null) return;
-      onSaveMany(
-        [
-          {
-            month: row.month,
-            providerId: row.providerId,
-            amountCents: row.dueCents,
-            paidAt: today(),
-            reference: 'Paid directly to provider',
-          },
-        ],
-        `Marked ${row.provider} ${row.month} as paid: ${money(row.dueCents)}`
-      );
+      openPayment(row);
     } else if (
       window.confirm(
         `Mark ${row.provider} · ${formatDisplayMonth(row.month)} as unpaid? The payment record (${row.paid?.reference ?? 'no reference'}) will be removed.`
@@ -185,13 +174,23 @@ export function ProviderPaymentTracker({
         settling.unpaidMonths.some(unpaid => unpaid.month === row.month)
     );
     onSaveMany(
-      targets.map(row => ({
-        month: row.month,
-        providerId: row.providerId,
-        amountCents: row.dueCents as number,
-        paidAt,
-        reference: reference.trim(),
-      })),
+      targets.map(row => {
+        const hasPartial =
+          row.paid &&
+          row.paid.amountCents > 0 &&
+          row.paid.amountCents < (row.dueCents ?? 0) &&
+          row.paid.reference.trim();
+        const mergedRef = hasPartial
+          ? `${row.paid!.reference.trim()} + ${reference.trim()}`.slice(0, 300)
+          : reference.trim().slice(0, 300);
+        return {
+          month: row.month,
+          providerId: row.providerId,
+          amountCents: row.dueCents as number,
+          paidAt,
+          reference: mergedRef,
+        };
+      }),
       `Paid ${settling.provider} cumulative balance ${money(settling.outstandingCents)} across ${targets.length} month(s) · ${reference.trim()}`
     );
     setSettling(null);

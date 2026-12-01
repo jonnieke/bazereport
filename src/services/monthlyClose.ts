@@ -19,7 +19,7 @@ export interface MonthlyClosePayment {
   expectedCents: number | null;
   paidCents: number;
   balanceCents: number | null;
-  status: 'paid' | 'reviewed' | 'pending';
+  status: 'paid' | 'partial' | 'reviewed' | 'pending';
 }
 
 export interface MonthlyClose {
@@ -68,12 +68,6 @@ export function buildMonthlyCloseChecklist(
         .map(statement => statement.providerId)
     );
 
-    const paidProviderIds = new Set(
-      (workspace.payments ?? [])
-        .filter(payment => payment.month === month && assignedProviderIds.includes(payment.providerId))
-        .map(payment => payment.providerId)
-    );
-
     const payments = assignedProviderIds.map(providerId => {
       const provider = workspace.providers.find(item => item.id === providerId);
       const providerRows = monthResult.rows.filter(row => row.providerId === providerId);
@@ -81,18 +75,28 @@ export function buildMonthlyCloseChecklist(
         ? null
         : providerRows.reduce((sum, row) => sum + (row.payoutCents ?? 0), 0);
 
-      const statement = freshStatements.find(
-        item => item.providerId === providerId && item.startDate <= monthStart && item.endDate >= monthEnd
+      const paidStatement = freshStatements.find(
+        item => item.providerId === providerId && item.startDate <= monthStart && item.endDate >= monthEnd && item.status === 'paid'
       );
+      const statement =
+        paidStatement ??
+        freshStatements.find(
+          item => item.providerId === providerId && item.startDate <= monthStart && item.endDate >= monthEnd
+        );
       const manualPayment = workspace.payments?.find(
         payment => payment.month === month && payment.providerId === providerId
       );
-      const paidCents = manualPayment?.amountCents ?? 0;
-      const status: MonthlyClosePayment['status'] = manualPayment
+      const paidCents = manualPayment?.amountCents ?? (paidStatement ? paidStatement.payoutCents : 0);
+      const hasPayment = Boolean(manualPayment || paidStatement);
+      const isFullyPaid = hasPayment && (expectedCents === null || paidCents >= expectedCents);
+      const isPartial = paidCents > 0 && expectedCents !== null && paidCents < expectedCents;
+      const status: MonthlyClosePayment['status'] = isFullyPaid
         ? 'paid'
-        : statement?.status === 'reviewed'
-          ? 'reviewed'
-          : 'pending';
+        : isPartial
+          ? 'partial'
+          : statement?.status === 'reviewed'
+            ? 'reviewed'
+            : 'pending';
 
       return {
         providerId,
@@ -103,6 +107,10 @@ export function buildMonthlyCloseChecklist(
         status,
       };
     });
+
+    const paidProviderIds = new Set(
+      payments.filter(p => p.status === 'paid' || p.expectedCents === 0).map(p => p.providerId)
+    );
 
     const isHistorical = month <= '2026-08';
     const items: MonthlyCloseItem[] = [
@@ -148,7 +156,7 @@ export function buildMonthlyCloseChecklist(
       },
       {
         step: 'payment',
-        label: isHistorical ? 'Provider payments confirmed' : 'Payments recorded',
+        label: isHistorical ? 'Historical payments tracked in Payment Tracker' : 'Payments recorded',
         complete: isHistorical ? true : assignedProviderIds.length > 0 && paidProviderIds.size === assignedProviderIds.length,
         detail: isHistorical
           ? 'Tracked in cumulative payment balance register'

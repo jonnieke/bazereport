@@ -96,7 +96,7 @@ test('csv generator protects against formula injection and escapes special chara
   assert.equal(lines[2], '"\'=Formula","","true"');
 });
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   PLATFORM_FEATURES,
   ONBOARDING_TOUR_STEPS,
@@ -105,7 +105,83 @@ import {
   answerAssistantQuery,
 } from '../src/services/platformAssistant.ts';
 
-const seed = JSON.parse(readFileSync(new URL('../src/data/settlementSeed.json', import.meta.url), 'utf8'));
+const seedUrl = new URL('../src/data/settlementSeed.json', import.meta.url);
+const seed = existsSync(seedUrl)
+  ? JSON.parse(readFileSync(seedUrl, 'utf8'))
+  : {
+      schemaVersion: 1,
+      providers: [
+        { id: 'prov-1', name: 'Alpha Studios', sharePct: 60, email: '', paymentDetails: '' },
+        { id: 'prov-2', name: 'Beta Films', sharePct: 70, email: '', paymentDetails: '' },
+      ],
+      titles: [
+        { id: 't-1', name: 'City Nights', providerId: 'prov-1', aliases: [], sharePct: null, source: 'Synthetic' },
+        { id: 't-2', name: 'Coastline', providerId: 'prov-2', aliases: [], sharePct: null, source: 'Synthetic' },
+        { id: 't-3', name: 'Mystery Clip', providerId: null, aliases: [], sharePct: null, source: 'Synthetic' },
+      ],
+      imports: [
+        {
+          id: 'imp-1',
+          name: 'synthetic-2026-09.csv',
+          sha256: 'a'.repeat(64),
+          importedAt: '2026-10-01T00:00:00Z',
+          startDate: '2026-09-01',
+          endDate: '2026-09-30',
+          records: [
+            {
+              id: 'r1',
+              date: '2026-09-01',
+              provider: 'Baze',
+              type: 'movie',
+              content: 'City Nights',
+              payType: 'Paid',
+              episodeTitle: 'Full Episode',
+              totalViews: 100,
+              qualifiedViews: 85,
+              belowThreshold: 15,
+              avgDuration: 420,
+              maxDuration: 900,
+              engagementRate: 85,
+            },
+            {
+              id: 'r2',
+              date: '2026-09-02',
+              provider: 'Baze',
+              type: 'series',
+              content: 'Coastline',
+              payType: 'Paid',
+              episodeTitle: 'Episode 1',
+              totalViews: 50,
+              qualifiedViews: 40,
+              belowThreshold: 10,
+              avgDuration: 300,
+              maxDuration: 600,
+              engagementRate: 80,
+            },
+            {
+              id: 'r3',
+              date: '2026-09-03',
+              provider: 'Baze',
+              type: 'short',
+              content: 'Mystery Clip',
+              payType: 'Free',
+              episodeTitle: 'Clip',
+              totalViews: 20,
+              qualifiedViews: 10,
+              belowThreshold: 10,
+              avgDuration: 25,
+              maxDuration: 45,
+              engagementRate: 50,
+            },
+          ],
+        },
+      ],
+      monthlyPools: {
+        '2026-09': { amountKES: 50000, controlViews: 135, complete: true, note: 'Synthetic' },
+      },
+      events: [],
+      statements: [],
+    };
 
 test('platformAssistant covers all 13 workspace tabs, tour steps, feature search, and context-aware answers', () => {
   const allTabs = [
@@ -157,5 +233,55 @@ test('platformAssistant covers all 13 workspace tabs, tour steps, feature search
 
   const historyReply = answerAssistantQuery('tell me about workbook actuals and history', seed, 'overview');
   assert.ok(!JSON.stringify(historyReply).includes('73,205.44'));
+});
+
+import assistantHandler from '../api/assistant.js';
+
+function mockRes() {
+  const res = {
+    statusCode: 200,
+    headers: {},
+    body: undefined,
+    setHeader(k, v) { this.headers[k] = v; },
+    status(code) { this.statusCode = code; return this; },
+    json(payload) { this.body = payload; return this; },
+    end() { return this; },
+  };
+  return res;
+}
+
+test('assistant API handler rejects disallowed CORS origins and unauthenticated requests', async () => {
+  const origUrl = process.env.SUPABASE_URL;
+  const origKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const origViteUrl = process.env.VITE_SUPABASE_URL;
+  const origViteKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+  try {
+    // Disallowed origin -> 403
+    const corsRes = mockRes();
+    await assistantHandler({ method: 'POST', headers: { origin: 'https://evil.example.com' }, body: {} }, corsRes);
+    assert.equal(corsRes.statusCode, 403);
+
+    // Missing Supabase server config -> 503 fail-closed
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+    const unconfiguredRes = mockRes();
+    await assistantHandler({ method: 'POST', headers: { origin: 'https://bazereport.app' }, body: { prompt: 'hi' } }, unconfiguredRes);
+    assert.equal(unconfiguredRes.statusCode, 503);
+
+    // Configured Supabase env without Authorization header -> 401
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'anon-key';
+    const unauthRes = mockRes();
+    await assistantHandler({ method: 'POST', headers: { origin: 'https://bazereport.app' }, body: { prompt: 'hi' } }, unauthRes);
+    assert.equal(unauthRes.statusCode, 401);
+  } finally {
+    if (origUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = origUrl;
+    if (origKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY; else process.env.SUPABASE_PUBLISHABLE_KEY = origKey;
+    if (origViteUrl === undefined) delete process.env.VITE_SUPABASE_URL; else process.env.VITE_SUPABASE_URL = origViteUrl;
+    if (origViteKey === undefined) delete process.env.VITE_SUPABASE_PUBLISHABLE_KEY; else process.env.VITE_SUPABASE_PUBLISHABLE_KEY = origViteKey;
+  }
 });
 

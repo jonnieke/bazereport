@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { X, Download, ArrowUpRight } from 'lucide-react';
 import type { CatalogTitle, SettlementProvider, TitleAllocation } from '../../types/settlement';
 import { money } from '../../services/settlementEngine';
+import type { TitleEngagementSummary } from '../../services/settlementExports';
 
 export function Dialog({
   title,
@@ -105,7 +106,21 @@ export type EpisodeBreakdownItem = {
   title: string;
   totalViews: number;
   qualifiedViews: number;
+  belowThreshold: number;
+  avgDurationSec: number;
+  maxDurationSec: number;
+  totalWatchSeconds: number;
+  engagementRatePct: number;
+  activeDays: number;
+  firstDate: string;
+  lastDate: string;
 };
+
+function formatWatchDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds < 3600) return `${(seconds / 60).toFixed(1)} min`;
+  return `${(seconds / 3600).toFixed(1)} hrs`;
+}
 
 export function TitleTable({
   rows,
@@ -114,6 +129,7 @@ export function TitleTable({
   catalog,
   onAlias,
   episodesByTitleId,
+  engagementByTitleId,
   searchQuery = '',
 }: {
   rows: TitleAllocation[];
@@ -122,6 +138,7 @@ export function TitleTable({
   catalog: CatalogTitle[];
   onAlias?: (sourceId: string, targetId: string) => void;
   episodesByTitleId?: Record<string, EpisodeBreakdownItem[]>;
+  engagementByTitleId?: Record<string, TitleEngagementSummary>;
   searchQuery?: string;
 }) {
   if (!rows.length) {
@@ -129,6 +146,7 @@ export function TitleTable({
   }
 
   const cleanQuery = searchQuery.trim().toLowerCase();
+  const showEngagement = Boolean(engagementByTitleId);
 
   return (
     <div className="table-scroll">
@@ -139,6 +157,7 @@ export function TitleTable({
             <th>Content provider</th>
             <th className="numeric">Views</th>
             <th className="numeric">Qualified</th>
+            {showEngagement && <th className="numeric">Watch time &amp; engagement</th>}
             <th className="numeric">Gross allocation</th>
             <th className="numeric">Share</th>
             <th className="numeric">Provider payout</th>
@@ -147,6 +166,7 @@ export function TitleTable({
         <tbody>
           {rows.map((r) => {
             const episodes = episodesByTitleId?.[r.titleId] ?? [];
+            const eng = engagementByTitleId?.[r.titleId];
             const matchingEpisodes = cleanQuery
               ? episodes.filter((ep) => ep.title.toLowerCase().includes(cleanQuery))
               : [];
@@ -158,7 +178,10 @@ export function TitleTable({
                   <small style={{ display: 'block', color: '#1b6e3c', fontWeight: 600, marginTop: '2px' }}>
                     Matched episode{matchingEpisodes.length === 1 ? '' : 's'}:{' '}
                     {matchingEpisodes
-                      .map((ep) => `${ep.title} (${ep.qualifiedViews.toLocaleString()} qualified / ${ep.totalViews.toLocaleString()} views)`)
+                      .map(
+                        (ep) =>
+                          `${ep.title} (${ep.qualifiedViews.toLocaleString()}/${ep.totalViews.toLocaleString()} views · ${Math.round(ep.avgDurationSec)}s avg · ${formatWatchDuration(ep.totalWatchSeconds)} · ${ep.engagementRatePct}% eng · ${ep.firstDate}${ep.firstDate !== ep.lastDate ? ` to ${ep.lastDate}` : ''})`
+                      )
                       .join(' · ')}
                   </small>
                 )}
@@ -167,10 +190,13 @@ export function TitleTable({
                     <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
                       {episodes.length} episode{episodes.length === 1 ? '' : 's'} in report
                     </summary>
-                    <div style={{ marginTop: '4px', paddingLeft: '8px', borderLeft: '2px solid #dce4dd', display: 'grid', gap: '2px' }}>
+                    <div style={{ marginTop: '4px', paddingLeft: '8px', borderLeft: '2px solid #dce4dd', display: 'grid', gap: '3px' }}>
                       {episodes.map((ep) => (
                         <div key={ep.title}>
-                          <span>{ep.title}</span> — <strong>{ep.qualifiedViews.toLocaleString()}</strong> qualified ({ep.totalViews.toLocaleString()} total)
+                          <span>{ep.title}</span> — <strong>{ep.qualifiedViews.toLocaleString()}</strong>/{ep.totalViews.toLocaleString()} views ·{' '}
+                          {Math.round(ep.avgDurationSec)}s avg · {formatWatchDuration(ep.totalWatchSeconds)} watch ·{' '}
+                          {ep.engagementRatePct}% eng · {ep.firstDate}
+                          {ep.firstDate !== ep.lastDate ? ` to ${ep.lastDate}` : ''}
                         </div>
                       ))}
                     </div>
@@ -224,6 +250,20 @@ export function TitleTable({
               </td>
               <td className="numeric">{r.totalViews.toLocaleString()}</td>
               <td className="numeric">{r.qualifiedViews.toLocaleString()}</td>
+              {showEngagement && (
+                <td className="numeric">
+                  {eng ? (
+                    <>
+                      <strong>{formatWatchDuration(eng.totalWatchSeconds)}</strong>
+                      <small>
+                        {Math.round(eng.avgDurationSec)}s avg · {eng.qualificationRatePct}% qual · {eng.activeDays}d
+                      </small>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+              )}
               <td className="numeric">{money(r.grossCents)}</td>
               <td className="numeric">
                 {r.sharePct === null ? '—' : `${r.sharePct}%`}

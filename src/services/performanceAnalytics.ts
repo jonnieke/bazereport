@@ -356,6 +356,7 @@ export interface ProviderMonthlyPoint {
   month: string;
   totalViews: number;
   qualifiedViews: number;
+  belowThreshold: number;
   qualificationRate: number;
   totalWatchHours: number;
   activeTitles: number;
@@ -385,7 +386,8 @@ export function buildProviderOverTime(
 ): ProviderTrendSummary | null {
   const catalog = catalogWithDiscoveredTitles(w);
   const titles = new Map(catalog.flatMap(t => [t.name, ...t.aliases].map(n => [titleKey(n), t] as const)));
-  const provider = w.providers.find(p => p.id === targetProviderId);
+  const activeProviders = new Map(w.providers.filter(p => !p.deletedAt).map(p => [p.id, p]));
+  const provider = activeProviders.get(targetProviderId);
   const providerName =
     targetProviderId === 'unassigned' ? 'Unassigned titles' : provider ? provider.name : targetProviderId;
 
@@ -434,7 +436,7 @@ export function buildProviderOverTime(
     globalAllQualified += r.qualifiedViews;
 
     const title = titles.get(titleKey(r.content));
-    const ownerId = title?.providerId ? title.providerId : 'unassigned';
+    const ownerId = title?.providerId && activeProviders.has(title.providerId) ? title.providerId : 'unassigned';
     if (ownerId === targetProviderId) {
       m.providerViews += r.totalViews;
       m.providerQualified += r.qualifiedViews;
@@ -604,17 +606,28 @@ export function buildContentTrajectory(
     qualified: dailyMap.get(date)!.qualified,
   }));
 
-  const epList = [...episodeMap.entries()].map(([epName, stats]) => ({
-    episodeTitle: epName,
-    totalViews: stats.views,
-    qualifiedViews: stats.qualified,
-    belowThreshold: stats.below,
-    qualificationRate: stats.views > 0 ? Number(((stats.qualified / stats.views) * 100).toFixed(1)) : 0,
-    avgDuration: stats.views > 0 ? Math.round(stats.watchSec / stats.views) : 0,
-    retentionFromEp1Pct: 100,
-    paidViews: stats.paid,
-    freeViews: stats.free,
-  }));
+  const epList = [...episodeMap.entries()]
+    .map(([epName, stats]) => ({
+      episodeTitle: epName,
+      totalViews: stats.views,
+      qualifiedViews: stats.qualified,
+      belowThreshold: stats.below,
+      qualificationRate: stats.views > 0 ? Number(((stats.qualified / stats.views) * 100).toFixed(1)) : 0,
+      avgDuration: stats.views > 0 ? Math.round(stats.watchSec / stats.views) : 0,
+      retentionFromEp1Pct: 100,
+      paidViews: stats.paid,
+      freeViews: stats.free,
+    }))
+    .sort((a, b) => {
+      const orderNum = (s: string) => {
+        const m = s.match(/\b(?:ep(?:isode)?|part|pt|s\d+e)\s*0*(\d+)\b/i) ?? s.match(/^0*(\d+)\b/);
+        return m ? Number(m[1]) : null;
+      };
+      const na = orderNum(a.episodeTitle);
+      const nb = orderNum(b.episodeTitle);
+      if (na !== null && nb !== null && na !== nb) return na - nb;
+      return a.episodeTitle.localeCompare(b.episodeTitle, undefined, { numeric: true, sensitivity: 'base' });
+    });
 
   const ep1Views = epList[0]?.totalViews || 1;
   const episodes: EpisodePerformance[] = epList.map(ep => ({
@@ -633,7 +646,7 @@ export function buildContentTrajectory(
     tractionReason = 'Low sample count; waiting for more views';
   } else if (qualificationRate < 55) {
     tractionBadge = 'hook-warning';
-    tractionReason = `Over ${100 - qualificationRate}% of viewers drop before 10s (hook optimization needed)`;
+    tractionReason = `Over ${(100 - qualificationRate).toFixed(1)}% of viewers drop before 10s (hook optimization needed)`;
   } else if (qualificationRate >= 85 && totalViews >= 20) {
     tractionBadge = 'high-conversion';
     tractionReason = `Exceptional ${qualificationRate}% 10s completion rate`;
@@ -720,41 +733,45 @@ export function generateProviderAdvisory(
   // 2. Format Optimization & Strategic Mix (Movies vs Series vs Shorts)
   const shorts = formatComp.formats.short;
   const series = formatComp.formats.series;
-  const movies = formatComp.formats.movie;
+  const platSeries = platformFormatComp?.formats.series;
+  const platShorts = platformFormatComp?.formats.short;
 
   if (shorts.qualifiedViews > 0 && series.qualifiedViews === 0) {
+    const ratioNote =
+      platSeries && platShorts && platSeries.avgDurationSeconds > 0 && platShorts.avgDurationSeconds > 0
+        ? ` Across your uploaded platform data, Series average ${platSeries.avgDurationSeconds}s per view compared to ${platShorts.avgDurationSeconds}s for Shorts (${(platSeries.avgDurationSeconds / platShorts.avgDurationSeconds).toFixed(1)}x watch duration per view).`
+        : '';
     insights.push({
       id: 'format-mix-episodic',
       category: 'format-mix',
       severity: 'medium',
       headline: 'Leverage Shorts as a Funnel for Episodic Series',
-      evidence: `${providerName} is exclusively producing Shorts (${shorts.totalViews} views, ${shorts.totalWatchHours} hrs watch time). Across Baze, Series generate 3.4x more total watch time per viewer.`,
-      recommendation: `Shorts build rapid reach, but episodic series build repeat binge loyalty and higher cumulative revenue.`,
+      evidence: `${providerName} is exclusively producing Shorts (${shorts.totalViews} views, ${shorts.totalWatchHours} hrs watch time).${ratioNote}`,
+      recommendation: `Shorts build rapid reach, while episodic series help build repeat viewing sessions and cumulative watch time.`,
       actionableStep: `Package related narrative shorts into a 3-part or 5-part mini-series to compound watch duration.`,
     });
   }
 
   if (series.qualifiedViews > 0 && shorts.qualifiedViews === 0) {
+    const platShortsNote =
+      platShorts && platShorts.uniqueTitlesCount > 0
+        ? ` Across uploaded platform data, Shorts account for ${platShorts.shareOfViewsPct}% of discovery views.`
+        : '';
     insights.push({
       id: 'format-mix-shorts-promo',
       category: 'format-mix',
       severity: 'medium',
-      headline: 'Produce 15-30s Teaser Shorts to Supercharge Series Views',
-      evidence: `Your series has strong viewer engagement, but 0 promotional shorts. Platform data shows titles with companion shorts receive +42% more organic clicks.`,
-      recommendation: `Cut the best comedic or dramatic moment from each episode into a standalone 20-second Baze Short.`,
-      actionableStep: `Upload at least 2 companion shorts per series episode linking directly to the main show.`,
+      headline: 'Produce 15-30s Teaser Shorts to Promote Series Episodes',
+      evidence: `Your series has ${series.qualifiedViews.toLocaleString()} qualified views, with 0 promotional shorts in this period.${platShortsNote}`,
+      recommendation: `Cutting standout comedic or dramatic moments from episodes into 15-30s Baze Shorts creates a discovery entry point for new viewers.`,
+      actionableStep: `Upload companion teaser shorts per series episode linking viewers to the main show.`,
     });
   }
 
   // 3. Series Binge & Continuity Drop-off
-  const seriesTitles = titles.filter(t => {
-    const traj = buildContentTrajectory(w, t.id);
-    return traj && traj.format === 'series' && traj.episodes.length > 1;
-  });
-
-  for (const st of seriesTitles) {
+  for (const st of titles) {
     const traj = buildContentTrajectory(w, st.id);
-    if (!traj || traj.episodes.length < 2) continue;
+    if (!traj || traj.format !== 'series' || traj.episodes.length < 2) continue;
     const ep1 = traj.episodes[0];
     const ep2 = traj.episodes[1];
     if (ep1 && ep2 && ep1.totalViews >= 10) {

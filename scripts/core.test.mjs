@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateSettlement, catalogWithDiscoveredTitles, checkImport, uniqueRecords, recordKey } from '../src/services/settlementEngine.ts';
+import { buildPerformance, buildContentTrajectory, generateProviderAdvisory } from '../src/services/performanceAnalytics.ts';
+import { calculateSettlement, catalogWithDiscoveredTitles, checkImport, uniqueRecords, recordKey, titleKey } from '../src/services/settlementEngine.ts';
+import { buildTitleEngagementSummary, detailedEngagementReportCsv, titleReportCsv } from '../src/services/settlementExports.ts';
 import { canonicalJson } from '../src/services/canonicalJson.ts';
 import { parseCsvContent } from '../src/services/csvParser.ts';
 import { deleteProviderAccount, restoreProviderAccount } from '../src/services/providerLifecycle.ts';
-import { buildPerformance } from '../src/services/performanceAnalytics.ts';
 import { statementIsStale, validateWorkspace } from '../src/services/settlementValidation.ts';
 import { reportingPeriod } from '../src/services/reportingPeriod.ts';
 import { workbookRevenueMonths } from '../src/services/workbookHistory.ts';
@@ -188,4 +189,151 @@ test('provider removal holds allocations, recovery restores ownership, and analy
   workspace.monthlyPools={};const performance=buildPerformance(workspace,period.startDate,period.endDate);
   assert.equal(performance.current.qualified,3);assert.equal(performance.previous.qualified,1);
   assert.ok(calculateSettlement(workspace,period).rows.every(r=>r.grossCents===null));
+});
+
+test('monthly close marks partial payment as partial and keeps Step 5 incomplete until fully paid', () => {
+  const workspace = fixture();
+  workspace.titles = catalogWithDiscoveredTitles(workspace).map(t => ({ ...t, providerId: 'example-owner' }));
+  const months = calculateSettlement(workspace, { startDate: '', endDate: '', providerId: '', query: '' }).months;
+  const result = calculateSettlement(workspace, period);
+  const rows = result.visibleRows;
+  workspace.statements = [{
+    id: 'stmt-1',
+    createdAt: '2026-10-01T00:00:00Z',
+    providerId: 'example-owner',
+    provider: 'Example owner',
+    startDate: period.startDate,
+    endDate: period.endDate,
+    rows,
+    monthly: result.months,
+    sourceNames: ['synthetic.csv'],
+    recordKeys: result.records.filter(r => r.date >= period.startDate && r.date <= period.endDate).map(recordKey),
+    inputDigest: 'digest',
+    inputs: {
+      reports: structuredClone(workspace.imports),
+      providers: structuredClone(workspace.providers),
+      titles: structuredClone(workspace.titles),
+      monthlyPools: structuredClone(workspace.monthlyPools),
+    },
+    grossCents: 10000,
+    payoutCents: 6000,
+    status: 'reviewed',
+    paymentReference: '',
+    paidAt: null,
+  }];
+  workspace.payments = [{
+    month: '2026-09',
+    providerId: 'example-owner',
+    amountCents: 3000,
+    paidAt: '2026-10-02',
+    reference: 'PARTIAL-1',
+  }];
+
+  const partialClose = buildMonthlyCloseChecklist(workspace, months).find(item => item.month === '2026-09');
+  assert.equal(partialClose.payments[0].status, 'partial');
+  assert.equal(partialClose.items.find(item => item.step === 'payment').complete, false);
+
+  workspace.payments[0].amountCents = 6000;
+  const paidClose = buildMonthlyCloseChecklist(workspace, months).find(item => item.month === '2026-09');
+  assert.equal(paidClose.payments[0].status, 'paid');
+  assert.equal(paidClose.items.find(item => item.step === 'payment').complete, true);
+});
+
+test('advisory never emits fabricated benchmarks and trajectory sorts episodes numerically', () => {
+  const csv = [
+    'Date,Provider,Type,Content,Episode Title,Total Views,Qualified Views,Avg Duration',
+    '2026-09-01,Baze,series,My Show,Episode 10,20,18,300',
+    '2026-09-01,Baze,series,My Show,Episode 2,40,35,300',
+    '2026-09-01,Baze,series,My Show,Episode 1,100,90,300',
+    '2026-09-02,Baze,short,Quick Clip,Full Episode,30,10,12',
+  ].join('\n');
+  const records = parseCsvContent(csv);
+  const w = {
+    schemaVersion: 1,
+    providers: [
+      { id: 'p-series', name: 'Series Owner', sharePct: 60, email: '', paymentDetails: '' },
+      { id: 'p-short', name: 'Shorts Owner', sharePct: 60, email: '', paymentDetails: '' },
+    ],
+    titles: [
+      { id: 't-series', name: 'My Show', providerId: 'p-series', aliases: [], sharePct: null, source: 'Test' },
+      { id: 't-short', name: 'Quick Clip', providerId: 'p-short', aliases: [], sharePct: null, source: 'Test' },
+    ],
+    imports: [{ id: 'imp', name: 'test.csv', sha256: 'c'.repeat(64), importedAt: '2026-10-01T00:00:00Z', startDate: '2026-09-01', endDate: '2026-09-02', records }],
+    monthlyPools: {},
+    events: [],
+    statements: [],
+  };
+
+  const traj = buildContentTrajectory(w, 't-series');
+  assert.deepEqual(traj.episodes.map(e => e.episodeTitle), ['Episode 1', 'Episode 2', 'Episode 10']);
+  assert.equal(traj.episodes[0].retentionFromEp1Pct, 100);
+  assert.equal(traj.episodes[1].retentionFromEp1Pct, 40);
+
+  const seriesAdvice = generateProviderAdvisory(w, 'p-series', '2026-09-01', '2026-09-30');
+  const shortsAdvice = generateProviderAdvisory(w, 'p-short', '2026-09-01', '2026-09-30');
+  const serialized = JSON.stringify([...seriesAdvice, ...shortsAdvice]);
+  assert.ok(!serialized.includes('3.4x'));
+  assert.ok(!serialized.includes('+42%'));
+});
+
+test('CSV parser handles UTF-8 BOM and titleKey preserves non-Latin scripts', () => {
+  const bomCsv = '\uFEFFDate,Provider,Content,Total Views,Qualified Views\n2026-09-01,Baze,Show A,10,8';
+  const rows = parseCsvContent(bomCsv);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].date, '2026-09-01');
+  assert.equal(rows[0].content, 'Show A');
+
+  assert.notEqual(titleKey('东京故事'), '');
+  assert.notEqual(titleKey('東京'), titleKey('大阪'));
+});
+
+test('title engagement summary and detailed engagement CSV include watch time, durations, and filter by provider', () => {
+  const csv = [
+    'Date,Provider,Type,Content,Pay Type,Episode Title,Total Views,Qualified Views,Avg Duration,Max Duration,Engagement Rate (%)',
+    '2026-11-01,Baze,series,Show One,Paid,Episode 1,10,8,60,120,80',
+    '2026-11-02,Baze,series,Show One,Paid,Episode 2,20,15,90,180,75',
+    '2026-11-02,Baze,short,Show Two,Free,Full Episode,5,4,30,45,80',
+  ].join('\n');
+  const records = parseCsvContent(csv);
+  const w = {
+    schemaVersion: 1,
+    providers: [
+      { id: 'p1', name: 'Provider One', sharePct: 60, email: '', paymentDetails: '' },
+      { id: 'p2', name: 'Provider Two', sharePct: 60, email: '', paymentDetails: '' },
+    ],
+    titles: [
+      { id: 't1', name: 'Show One', providerId: 'p1', aliases: ['Show One Alias'], sharePct: null, source: 'Test' },
+      { id: 't2', name: 'Show Two', providerId: 'p2', aliases: [], sharePct: null, source: 'Test' },
+    ],
+    imports: [{ id: 'imp', name: 'nov.csv', sha256: 'd'.repeat(64), importedAt: '2026-12-01T00:00:00Z', startDate: '2026-11-01', endDate: '2026-11-02', records }],
+    monthlyPools: {},
+    events: [],
+    statements: [],
+  };
+
+  const engagement = buildTitleEngagementSummary(records, w.titles, '2026-11-01', '2026-11-30');
+  assert.equal(engagement.t1.totalWatchSeconds, 2400); // 10*60 + 20*90 = 2400s
+  assert.equal(engagement.t1.avgDurationSec, 80); // 2400 / 30 = 80s
+  assert.equal(engagement.t1.maxDurationSec, 180);
+  assert.equal(engagement.t1.qualificationRatePct, 76.7); // 23 / 30 = 76.666...
+  assert.equal(engagement.t1.engagementRatePct, 76.7); // (10*80 + 20*75) / 30 = 76.666...
+  assert.equal(engagement.t1.episodeCount, 2);
+  assert.equal(engagement.t1.activeDays, 2);
+
+  const p1Calc = calculateSettlement(w, { startDate: '2026-11-01', endDate: '2026-11-30', providerId: 'p1', query: '' });
+  const summaryCsvWithEng = titleReportCsv(p1Calc.visibleRows, '2026-11-01', '2026-11-30', engagement);
+  assert.ok(summaryCsvWithEng.includes('"Total watch time (min)"'));
+  assert.ok(summaryCsvWithEng.includes('"40"')); // 2400s / 60 = 40 min
+  assert.ok(!summaryCsvWithEng.includes('Show Two'));
+
+  const summaryCsvLegacy = titleReportCsv(p1Calc.visibleRows, '2026-11-01', '2026-11-30');
+  assert.ok(!summaryCsvLegacy.includes('"Total watch time (min)"'));
+
+  const detailedCsv = detailedEngagementReportCsv(records, p1Calc.visibleRows, w.titles, '2026-11-01', '2026-11-30');
+  const lines = detailedCsv.split('\r\n');
+  assert.equal(lines.length, 3); // header + 2 Episode rows for Show One
+  assert.ok(lines[0].includes('"Total watch time (min)"'));
+  assert.ok(lines[1].includes('"Episode 1"'));
+  assert.ok(lines[2].includes('"Episode 2"'));
+  assert.ok(!detailedCsv.includes('Show Two'));
 });

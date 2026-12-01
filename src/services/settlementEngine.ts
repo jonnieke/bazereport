@@ -19,7 +19,7 @@ export const titleKey = (value: string) =>
     .normalize('NFKD')
     .toLowerCase()
     .replace(/&/g, 'and')
-    .replace(/[^a-z0-9]/g, '');
+    .replace(/[^\p{L}\p{N}]/gu, '');
 
 export const recordKey = (r: VideoRecord) =>
   JSON.stringify([r.date, r.provider, r.type, r.content, r.payType, r.episodeTitle].map(s => s.trim().toLowerCase()));
@@ -33,7 +33,12 @@ function recordGroups(records: VideoRecord[]) {
   const groups = new Map<string, VideoRecord[]>();
   for (const r of records) {
     const key = recordKey(r);
-    groups.set(key, [...(groups.get(key) ?? []), r]);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(r);
   }
   return groups;
 }

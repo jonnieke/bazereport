@@ -5,9 +5,10 @@ import { generateCsvText } from '../utils/csv';
  * Robust CSV parser that handles quotes, escaped quotes, and commas within fields
  */
 export function parseCsvContent(csvText: string): VideoRecord[] {
-  if (!csvText || !csvText.trim()) return [];
+  const normalizedText = csvText ? csvText.replace(/^\uFEFF/, '') : '';
+  if (!normalizedText.trim()) return [];
 
-  const lines = splitCsvRows(csvText.trim());
+  const lines = splitCsvRows(normalizedText.trim());
   if (lines.length < 2) return [];
 
   const headers = parseCsvRow(lines[0]).map((h) => String(h || '').trim().toLowerCase());
@@ -86,19 +87,13 @@ export function parseCsvContent(csvText: string): VideoRecord[] {
     // a silent zero, because that would change every title's rate for the month.
     if (!row[totalViewsIdx]?.trim() || !row[qualifiedIdx]?.trim()) throw new Error(`Row ${i + 1}: Total Views and Qualified Views are required.`);
     const totalViews = Math.max(0, Math.round(parseNum(totalViewsIdx, 0)));
-    let qualifiedViews = Math.max(0, Math.round(parseNum(qualifiedIdx, 0)));
+    const qualifiedViews = Math.max(0, Math.round(parseNum(qualifiedIdx, 0)));
     let belowThreshold = Math.max(0, Math.round(parseNum(belowThresholdIdx, 0)));
     if ([totalViewsIdx, qualifiedIdx, belowThresholdIdx].filter(idx => idx >= 0).some(idx => parseNum(idx) < 0 || !Number.isSafeInteger(parseNum(idx)))) throw new Error(`Row ${i + 1}: view counts must be non-negative whole numbers.`);
     if (qualifiedViews > totalViews || (belowThresholdIdx >= 0 && qualifiedViews + belowThreshold !== totalViews)) throw new Error(`Row ${i + 1}: qualified and below-threshold views must reconcile to total views.`);
 
-    // Fallback sanity: if totalViews given but qualified/below missing
-    if (qualifiedIdx < 0 && belowThresholdIdx < 0) {
-      qualifiedViews = totalViews;
-      belowThreshold = 0;
-    } else if (belowThresholdIdx < 0 && totalViews >= qualifiedViews) {
+    if (belowThresholdIdx < 0 && totalViews >= qualifiedViews) {
       belowThreshold = Math.max(0, totalViews - qualifiedViews);
-    } else if (qualifiedIdx < 0 && totalViews >= belowThreshold) {
-      qualifiedViews = Math.max(0, totalViews - belowThreshold);
     }
 
     const avgDuration = Number(parseNum(avgDurationIdx, 0).toFixed(2));
@@ -111,7 +106,7 @@ export function parseCsvContent(csvText: string): VideoRecord[] {
     }
 
     records.push({
-      id: `rec-${i}-${dateVal}-${Math.random().toString(36).substring(2, 7)}`,
+      id: `rec-${i}-${dateVal}`,
       date: dateVal,
       provider: providerVal,
       type: typeVal,

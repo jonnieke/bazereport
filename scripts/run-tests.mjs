@@ -6,5 +6,5 @@ if (existsSync('src/data/settlementSeed.json') && existsSync('src/data/workbookH
 } else {
   console.log('Private source fixtures are absent: running synthetic tests only. Original-report regression tests require local fixtures.');
 }
-const result = spawnSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' });
+const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...tests], { stdio: 'inherit' });
 process.exit(result.status ?? 1);

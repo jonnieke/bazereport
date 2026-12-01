@@ -45,7 +45,7 @@ export function WorkspaceAccessManager() {
     if (
       provisionAccount &&
       !window.confirm(
-        `Create or reset the password for ${email.trim()} as ${roleLabel(role)}? The account will be confirmed and can sign in immediately.`
+        `Create a new account for ${email.trim()} as ${roleLabel(role)}? The account will be confirmed and can sign in immediately. Existing accounts cannot have passwords overwritten here.`
       )
     ) {
       return;
@@ -239,7 +239,7 @@ export function WorkspaceAccessManager() {
               checked={provisionAccount}
               onChange={event => setProvisionAccount(event.target.checked)}
             />
-            Create account now or set a new password for this account
+            Create a new account now with an initial password (for users without an existing login)
           </label>
 
           {provisionAccount && (
@@ -256,9 +256,9 @@ export function WorkspaceAccessManager() {
                 />
               </label>
               <p className="muted">
-                Use at least 12 characters. The account will be confirmed and able to sign in
-                immediately. For an existing account, this replaces its current password. Share
-                it with the user through your approved secure channel.
+                Use at least 12 characters. Only new accounts can be created here; existing accounts
+                keep their own password and only need their access role saved. Share the initial
+                password with the new user through your approved secure channel.
               </p>
             </>
           )}

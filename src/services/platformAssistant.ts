@@ -1,6 +1,7 @@
 import type { SettlementWorkspace } from '../types/settlement';
 import { catalogWithDiscoveredTitles, calculateSettlement } from './settlementEngine';
 import { PAYOUT_START_MONTH, PAYOUT_THRESHOLD_CENTS } from './payoutBalances';
+import { supabase, workspaceId } from './cloudClient';
 
 export type AssistantTabId =
   | 'summaries'
@@ -140,7 +141,7 @@ export const PLATFORM_FEATURES: PlatformFeatureItem[] = [
     howToUse: [
       'Inspect saved statements to verify whether underlying catalog or revenue inputs changed since review.',
       'Click "View / PDF" to open the printable statement modal and download an official PDF.',
-      'Record payment references directly against reviewed statements.',
+      'Track disbursements and payment references in 6. Provider payments.',
     ],
     keywords: ['saved statements', 'frozen', 'audit', 'digest', 'stale', 'pdf', 'reviewed', 'step 5'],
   },
@@ -899,7 +900,10 @@ const VALID_TABS = new Set<AssistantTabId>([
   'access',
 ]);
 
-function buildGeminiSystemPrompt(workspace: SettlementWorkspace, currentTab: AssistantTabId): string {
+export function buildWorkspaceSummaryForAssistant(
+  workspace: SettlementWorkspace,
+  currentTab: AssistantTabId
+) {
   const activeProviders = workspace.providers.filter(p => !p.deletedAt);
   const catalog = catalogWithDiscoveredTitles(workspace);
   const assignedCount = catalog.filter(t => !!t.providerId).length;
@@ -930,45 +934,20 @@ function buildGeminiSystemPrompt(workspace: SettlementWorkspace, currentTab: Ass
     complete: !!pool.complete,
   }));
 
-  return `You are the Baze Platform Navigator & AI Analyst for Baze Video Analytics & Revenue Share Dashboard.
-Your job is to guide users (including first-time users) through all features of the platform, answer questions using LIVE workspace data below, and provide clickable navigation actions.
-
-LIVE WORKSPACE SNAPSHOT:
-- Current Screen user is viewing: ${currentTab} (${PAGE_GUIDES[currentTab]?.title})
-- Active Providers (${activeProviders.length}): ${JSON.stringify(providerSummary)}
-- Catalog Titles: ${catalog.length} total (${assignedCount} assigned to providers, ${allCalc.unassigned.length} unassigned in uploaded reports)
-- Unassigned Titles Sample: ${JSON.stringify(allCalc.unassigned.slice(0, 8).map(u => u.title))}
-- Top Titles by Qualified Views: ${JSON.stringify(topTitles)}
-- Uploaded CSV Reports Count: ${workspace.imports.length}
-- Configured Monthly Revenue Pools: ${JSON.stringify(pools)}
-- Saved Statements Count: ${workspace.statements.length}
-- Payout Rules: Minimum payout threshold is KES ${(PAYOUT_THRESHOLD_CENTS / 100).toLocaleString()} cumulative unpaid from ${PAYOUT_START_MONTH} (January 2026) onward. Content ownership assigned to a provider applies consistently across all months back to January 2026 (both Workbook Actuals Jul 2021–Aug 2026 and Uploaded CSVs Sep 2026+).
-
-AVAILABLE PLATFORM SCREENS (use exact 'tab' IDs in actions):
-- "overview": Workspace Overview
-- "imports": 1. Uploaded Consumption Reports (upload CSVs)
-- "revenues": 2. Monthly Revenue Pools (enter KES pool)
-- "reconcile": 3. Content Ownership Reconciliation (assign unassigned titles)
-- "reports": 4. Provider Performance & Statements (itemized earnings, save statement, export CSV)
-- "statements": 5. Saved Statements Register (frozen statements, download PDF)
-- "payments": 6. Provider Payment Tracker (KES 1,000 threshold, mark months Paid/Unpaid)
-- "close": 7. Monthly Close Checklist (5-step governance checklist, sort High-to-Low/Alphabetical)
-- "analytics": Performance Analytics & Creator Advisory (Movies vs Series vs Shorts, Provider Tracking, Episode Funnels, Advisory Playbook)
-- "summaries": Monthly Revenue Summaries
-- "history": Recorded Workbook Actuals (Jul 2021 – Aug 2026)
-- "catalog": Manage Providers & Titles Catalog (add providers, share %, aliases)
-- "access": Workspace Access & Team Roles (Admin, Editor, View only)
-
-Return ONLY a valid JSON object with this exact shape:
-{
-  "headline": "Short, direct answer headline",
-  "body": "Clear, helpful explanation referencing exact numbers and screen names",
-  "bullets": ["Actionable step or insight 1", "Actionable step or insight 2"],
-  "tip": "Optional helpful pro-tip",
-  "actions": [
-    { "label": "Button text (e.g. Open Performance Analytics →)", "tab": "analytics", "providerId": "optional-provider-id" }
-  ]
-}`;
+  return {
+    currentTab,
+    currentScreenTitle: PAGE_GUIDES[currentTab]?.title ?? currentTab,
+    activeProvidersCount: activeProviders.length,
+    providerSummary,
+    catalogTotal: catalog.length,
+    assignedCount,
+    unassignedCount: allCalc.unassigned.length,
+    unassignedSample: allCalc.unassigned.slice(0, 8).map(u => u.title),
+    topTitles,
+    importsCount: workspace.imports.length,
+    pools,
+    statementsCount: workspace.statements.length,
+  };
 }
 
 function parseGeminiJsonReply(rawText: string, fallback: AssistantReply, modelLabel: string): AssistantReply {
@@ -1022,17 +1001,41 @@ export async function askGeminiAssistant(
 ): Promise<AssistantReply> {
   const trimmed = rawQuery.trim();
   const localFallback = answerAssistantQuery(trimmed, workspace, currentTab);
-  const systemInstruction = buildGeminiSystemPrompt(workspace, currentTab);
+
+  let accessToken: string | null = null;
+  if (supabase) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      accessToken = data.session?.access_token ?? null;
+    } catch {
+      accessToken = null;
+    }
+  }
+
+  // Remote AI calls require an authenticated cloud session; otherwise use local engine cleanly.
+  if (!accessToken) {
+    return {
+      ...localFallback,
+      aiModel: 'Workspace Engine',
+    };
+  }
+
+  const workspaceSummary = buildWorkspaceSummaryForAssistant(workspace, currentTab);
 
   // 1. Server-only Vercel API Route (/api/assistant) — uses server process.env.GEMINI_API_KEY
   if (typeof window !== 'undefined' && typeof fetch === 'function') {
     try {
       const res = await fetch('/api/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
         body: JSON.stringify({
           prompt: trimmed,
-          systemInstruction,
+          currentTab,
+          workspaceSummary,
+          workspace_id: workspaceId,
         }),
       });
       if (res.ok) {
@@ -1056,11 +1059,13 @@ export async function askGeminiAssistant(
         headers: {
           'Content-Type': 'application/json',
           apikey: anonKey,
-          Authorization: `Bearer ${anonKey}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           prompt: trimmed,
-          systemInstruction,
+          currentTab,
+          workspaceSummary,
+          workspace_id: workspaceId,
         }),
       });
       if (res.ok) {
